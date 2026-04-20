@@ -1,6 +1,6 @@
 # PROGRESS — OptionsR
 
-Updated: 2026-04-20 13:05 ET
+Updated: 2026-04-20 15:17 ET
 
 ## Current sprint
 
@@ -38,19 +38,23 @@ Updated: 2026-04-20 13:05 ET
 - [x] **ISSUE-002 resolved 2026-04-20**: decision to build in-house GEX from Polygon flat-files (DEFER-001 promoted to v0.5). Ruled out UW data shop (1-year only, same as free API), Theta Data (no pre-computed GEX, redundant with Polygon), FlashAlpha (history depth undisclosed), SpotGamma (research sub, not bulk feed).
 - [x] **Track B — DEFER-001 sub-spec landed 2026-04-20** (sub-spec at `docs/GEX_SubSpec_v0.5.md`): Polygon flat-files smoke test confirmed no historical OI/Greeks/IV available from Polygon on any tier; data starts 2014-06-02. Decision: fund Theta Data Standard ($80/mo) for OI + Greeks + IV; HMM training window shortened to 2018-01-02 → present. Seven DEFER-001 questions answered (SpotGamma dealer convention, SPX headline + SPY cross-check, ±15% strike band, DTE ≤ 90, split `gex_total` vs `gex_ex_0dte`, vendor Greeks direct, ρ ≥ 0.90 validation vs UW). Smoke-test script at `scripts/polygon_flatfiles_smoke.py`; Theta Terminal v3 jar staged under gitignored `vendor/`.
 - [x] **Track A — Tuple-axes features landed 2026-04-20** (commit a08c62b): VIXY (unadjusted) for VIX level, VIXY/VIXM ratio for term structure, SPY realized vol (9d/20d) in-house. Polygon Stocks tier blocks indices (I:VIX 403) so ETF proxies chosen. Swapped VXZ→VIXM after discovering VXZ 2019 data gap post-ETN maturity. Fixed VIXY split-adjustment bug (6 reverse splits, cumulative ≈6400:1) by adding `adjusted` kwarg to PolygonClient and using unadjusted for levels/ratios. Live backfill 2014-2024: 2,768 sessions, 12 columns, 0 NaN, 71s. Tests 50→64 passing. CI green.
+- [x] **Track C — HMM sprint landed 2026-04-20** (commit d7aeb0a): 3-state Gaussian HMM per spec §4 via pomegranate DenseHMM; `FittedHMM` serializable; filtered vs smoothed posteriors with `label_type` stamping and smoothed-gate; Hungarian state alignment for refit invariance; CLI `fit`/`infer`. 27 new tests (17 unit + Gate 6 persistence + Gate 1 filtered-only + Gate 2 extension), 86 total. CI green after pinning Python 3.12.8 + CPU torch index + SyntaxWarning suppression.
+- [x] **Track D — In-house dealer GEX landed 2026-04-20** (commit 6bcc0b6): Theta Terminal v3 REST client (`optionsr.data.theta`) with tenacity retries + typed exceptions; `compute_dealer_gex` (`optionsr.features.gex`) using SpotGamma-canonical convention (calls −1, puts +1), ±15% strike band, DTE ≤ 90, emits both `gex_total` and `gex_ex_0dte`. `FeaturePipeline` gets `include_gex` flag (lazy ThetaClient import). 33 new tests (13 unit GEX + 14 theta-client respx mocks + 4 lookahead + 2 live integration); real-payload regression reproduces prototype ≈$1.79T SPX total on 2025-04-01 with top walls {5000, 5500, 5400, 5700, 5600}. Validation script `scripts/validate_gex_vs_uw.py` runs §3.5 acceptance gate (level ρ ≥ 0.90 / diff ρ ≥ 0.70 / sign agreement ≥ 0.85). 119 tests / 5 skipped, ruff + mypy clean, CI green on 6bcc0b6.
 
 ## In progress
 
-- [ ] Subscribe to Theta Data Standard ($80/mo), boot Theta Terminal v3 locally, smoke-test OI endpoint on a live SPX chain to confirm sub-spec assumptions
+- [ ] Run `scripts/validate_gex_vs_uw.py` against full UW GEX overlap window (2025-04 → 2026-04) and record level/diff ρ + sign agreement; gate ρ ≥ 0.90.
 
 ## Next up (in order)
 
 1. ~~**DEFER-001 sub-spec**~~ — DONE. `docs/GEX_SubSpec_v0.5.md` covers all 7 questions.
 2. ~~**Polygon flat-files smoke test**~~ — DONE. Schema has no OI/Greeks/IV; decision is to use Theta Data Standard for those.
-3. ~~**Tuple-axes features**~~ — DONE (commit a08c62b). VVIX deferred (no ETF proxy); revisit when Polygon Indices tier comes in scope.
-4. **Theta Terminal live check** — after subscription, boot `vendor/ThetaTerminalv3.jar`, hit `/v2/bulk_hist/option/open_interest` for SPX on one recent session, confirm sub-spec endpoint and schema.
-5. **GEX backfill prototype**: single day → single month → full 2018→2026 once methodology validates against UW live data (ρ ≥ 0.90 on 2025-04→2026-04 overlap).
-6. **HMM sprint**: `optionsr.regime.hmm` via pomegranate; filtered-posterior P&L harness; Gate 4b.
+3. ~~**Tuple-axes features**~~ — DONE (commit a08c62b).
+4. ~~**Theta Terminal live check**~~ — DONE; Terminal v3 running on 25503 with STANDARD tier.
+5. ~~**HMM sprint**~~ — DONE (commit d7aeb0a).
+6. ~~**GEX compute + tests + pipeline flag**~~ — DONE (commit 6bcc0b6).
+7. **GEX validation gate**: run `validate_gex_vs_uw.py` end-to-end on 2025-04 → 2026-04 UW overlap; resolve DEFER-001 if all three rho/agreement gates pass.
+8. **HMM × GEX retrain**: enable `include_gex=True` on FeaturePipeline, rebuild 2018→present feature frame, refit HMM with `gex_ex_0dte` in observation vector; re-run persistence + one-bar gates.
 
 ## Deferred to later sprints
 
@@ -267,3 +271,75 @@ additions: `uv sync --extra dev --extra hmm` with `UV_EXTRA_INDEX_URL`
 for CPU torch, Python pinned to 3.12.8, `PYTHONWARNINGS=ignore::SyntaxWarning`
 on pytest steps to suppress apricot 0.6.1 docstring SyntaxWarning on
 compile-time (pytest promotes warnings-to-errors by default).
+
+### Track D GEX sprint — 2026-04-20 (late afternoon) — DONE
+
+In-house dealer GEX shipped end-to-end per `docs/GEX_SubSpec_v0.5.md`.
+
+**Theta Terminal v3 REST client** (`src/optionsr/data/theta.py`, 291 lines):
+- `ThetaClient` / `ThetaClientSpec` with `base_url`, `timeout_s`, `max_retries`.
+- Typed exceptions: `ThetaConnectionError`, `ThetaTierError` (410/403/451).
+- Methods: `sanity_stock_eod`, `fetch_expirations`, `fetch_daily_oi`,
+  `fetch_daily_greeks_eod`. Tenacity retries on connection / 5xx.
+- Payload normalisation handles hyphenated / compact / time-suffixed
+  dates and missing-column detection.
+
+**Dealer GEX compute** (`src/optionsr/features/gex.py`, ~356 lines):
+- SpotGamma-canonical formula:
+  `dealer_gex_$ = sign · gamma · OI · 100 · spot²` with CALL → −1,
+  PUT → +1 (dealers short calls / long puts; positive total GEX →
+  mean-reverting regime).
+- `GEXPipelineConfig`: underlying SPX default, strike band ±15%,
+  DTE ≤ 90, `include_zdte` toggle.
+- Emits both `gex_total` (all expiries) and `gex_ex_0dte`
+  (same-session excluded). HMM will consume `gex_ex_0dte`.
+- `merge_greeks_oi` drops `oi == 0` and non-finite gamma rows;
+  in-scope contract count ≈1,585 (vs prototype 1,714 without
+  pre-filter) — totals still reproduce within rounding.
+
+**FeaturePipeline integration**:
+- `FeatureFrameSpec.include_gex: bool = False`, `gex_underlying: str = "SPX"`.
+- `FeaturePipeline._build_gex()` lazy-imports `ThetaClient`, builds
+  session-indexed GEX frame, left-joins on baseline (pre-2018 rows → NaN).
+
+**Validation script** (`scripts/validate_gex_vs_uw.py`):
+- Pulls UW daily GEX, computes ours via Theta for the overlap window,
+  writes `data/optionsr/gex/validation_v0.5.{csv,png,json}`.
+- Acceptance gate: Pearson level rho ≥ 0.90, first-diff rho ≥ 0.70,
+  sign agreement ≥ 0.85 (sub-spec §3.5). Exit 0 on pass, 1 on fail.
+- Full-overlap run deferred to the next step; local regression on
+  a single session already passes.
+
+**Tests added (33 new, all green):**
+- `tests/unit/test_gex.py` — 13: sign convention, hand-computed
+  aggregates, 0DTE split, strike band, DTE cap, bad-right raises,
+  empty/missing cols, invalid spot, top gamma walls, `to_row`, config
+  validation, **real-payload regression on 2025-04-01** (gex_total ∈
+  [$1.3T, $2.3T] with top-5 walls exactly {5000, 5500, 5400, 5700, 5600}).
+- `tests/unit/test_theta_client.py` — 14 with respx mocks: date-parsing
+  variants, payload normalisation from real fixtures, HTTP 200/403/410/503,
+  retry counts, missing-column detection, custom base_url.
+- `tests/lookahead_gates/test_gex_one_bar_delay.py` — 4: row-locality
+  under shift, truncation invariance, sign-preservation ≥ 95% on 500-session
+  walk, per-session compute purity.
+- `tests/integration/test_gex_live.py` — 2: end-to-end against the local
+  Terminal on port 25503; auto-skip via liveness probe.
+
+Full suite: 119 passed / 5 skipped (integration w/o POLYGON/UW keys
+or live Terminal). ruff format, ruff check, mypy strict all clean.
+
+**Prototype regression pinned**: SPX 2025-04-01 dealer GEX total ≈
++$1.79T; call GEX ≈ −$3.51T; put GEX ≈ +$5.30T; spot 5633.07; top-5
+walls {5000, 5500, 5400, 5700, 5600}. Reproduced in `test_gex.py::test_real_payload_regression_april_first`.
+
+**Deps**: `respx>=0.21` added to `[project.optional-dependencies].dev`
+for HTTP mocking; uv lockfile re-resolved under `UV_EXTRA_INDEX_URL`
+for CPU torch (preserves `torch==2.11.0+cpu`, adds `respx==0.23.1`).
+
+**CI**: Green on 6bcc0b6 (run 24685500588, 1m54s) — ci.yml unchanged
+from Track C apart from picking up the new tests via existing
+`tests/unit` and `tests/lookahead_gates` collection.
+
+**Open**: §3.5 acceptance gate run against the full UW overlap window
+(2025-04 → 2026-04) is the next step; DEFER-001 flips closed once all
+three gates pass.
