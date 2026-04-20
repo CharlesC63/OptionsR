@@ -1,6 +1,6 @@
 # PROGRESS — OptionsR
 
-Updated: 2026-04-19 23:30 ET
+Updated: 2026-04-20 00:30 ET
 
 ## Current sprint
 
@@ -36,17 +36,17 @@ Updated: 2026-04-19 23:30 ET
 - [x] Added `tests/integration/test_live_clients.py` (Polygon schema + UW schema + GEX summation). Auto-skips without keys
 - [x] Logged ISSUE-002: UW GEX history on Advanced is ~1 year only, not the 10+ years spec §5.3 assumed
 - [x] **ISSUE-002 resolved 2026-04-20**: decision to build in-house GEX from Polygon flat-files (DEFER-001 promoted to v0.5). Ruled out UW data shop (1-year only, same as free API), Theta Data (no pre-computed GEX, redundant with Polygon), FlashAlpha (history depth undisclosed), SpotGamma (research sub, not bulk feed).
+- [x] **Track A — Tuple-axes features landed 2026-04-20** (commit a08c62b): VIXY (unadjusted) for VIX level, VIXY/VIXM ratio for term structure, SPY realized vol (9d/20d) in-house. Polygon Stocks tier blocks indices (I:VIX 403) so ETF proxies chosen. Swapped VXZ→VIXM after discovering VXZ 2019 data gap post-ETN maturity. Fixed VIXY split-adjustment bug (6 reverse splits, cumulative ≈6400:1) by adding `adjusted` kwarg to PolygonClient and using unadjusted for levels/ratios. Live backfill 2014-2024: 2,768 sessions, 12 columns, 0 NaN, 71s. Tests 50→64 passing. CI green.
 
 ## In progress
 
 - [ ] Write DEFER-001 sub-spec (dealer assumption, strike coverage, 0DTE handling, validation plan, caching, compute budget) before any GEX compute code
-- [ ] Begin tuple-axes features (VIX / VIX9D / VVIX / VIX futures via Polygon) — parallel track, no GEX dependency
 
 ## Next up (in order)
 
 1. **DEFER-001 sub-spec** — land a short design note under `docs/` covering all 7 open questions in ISSUES.md before writing compute code.
 2. **Polygon flat-files smoke test** — confirm read access to S3 `flatfiles` bucket at `files.massive.com`, download one options-EOD day for SPY/SPX, inspect schema (Greeks present? or must we recompute from IV + spot?).
-3. **Tuple-axes features** (parallel track): VIX / VIX9D / VVIX / VIX futures term structure, RV(20d). No GEX dependency.
+3. ~~**Tuple-axes features**~~ — DONE (commit a08c62b). VVIX deferred (no ETF proxy); revisit when Polygon Indices tier comes in scope.
 4. **GEX backfill prototype**: single day → single month → full 2014→2025 once methodology validates against UW live data (ρ ≥ 0.90 on 2025-04→2026-04 overlap).
 5. **HMM sprint**: `optionsr.regime.hmm` via pomegranate; filtered-posterior P&L harness; Gate 4b.
 
@@ -95,3 +95,31 @@ Notable:
   commutation) since no backtest-P&L harness exists yet — when the HMM lands,
   this gate gets a filtered-posterior P&L layer on top.
 - `ISSUE-001` (exposed Polygon key) still open; carrying per user decision.
+
+### 2026-04-20 (Track A — tuple-axes features)
+
+Scope: v0.5 volatility/term-structure features. Polygon Stocks tier blocks
+indices (`I:VIX` 403) and futures (empty rows) so we picked ETF proxies.
+
+Decisions:
+- VIXY (unadjusted) for VIX level. Adjusted prices are useless here: VIXY has
+  6 reverse splits totalling ~6400:1, which would show VIXY at $316k in 2011.
+- VIXY/VIXM ratio for term structure. VIXM chosen over VXZ after discovering
+  a 3-month data gap in VXZ during Jan–May 2019 (iPath ETN matured 2019-01-30).
+- SPY realized vol (9d and 20d windows) computed in-house via new
+  `indicators.realized_vol` — sqrt(var(log returns, ddof=1) * 252).
+- `PolygonClient.aggregates_daily(_df)` gained an `adjusted: bool = True`
+  kwarg. TupleAxesPipeline fetches unadjusted for ratios/levels, adjusted for
+  log returns.
+- VVIX deferred: no public ETF tracker. Revisit once Polygon Indices tier is
+  in scope.
+
+Live backfill 2014-01-02 → 2024-12-31: 2768 sessions, 12 columns, zero NaN,
+71.3s. 2020-03-16 pandemic snapshot: VIXY=49.38, term_ratio=1.26 (proper
+backwardation), spy_rv_20d=0.78 — all economically plausible. Baseline
+regime outputs unchanged (SPY 586.08 / SMA200 553.72 / ADX 28.04 /
+RSI2 7.82 on 2024-12-31 → BULL_REVERT).
+
+Tests: 50 → 64 passing. New: 7 unit tests for tuple_axes, 2 live integration
+tests, 5 new indicator tests for realized_vol. First push tripped ruff format
+(commit 56ab45b failed CI), fixed in follow-up commit a08c62b, CI green.
