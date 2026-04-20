@@ -243,8 +243,11 @@ all ≥0.96, well above §4.2 target. 2024 filtered inference: 182 MID /
 - `tests/unit/test_hmm_persistence.py` — Gate 6: median ≥10 sessions,
   p90 ≥25, across 3 different seeds on real SPY 2014-2024.
 - `tests/lookahead_gates/test_hmm_filtered_only.py` — Gate 1: label-type
-  stamping, filtered-only helper blocks smoothed frames, smoothed Sharpe
-  > filtered Sharpe on regime-conditional signal.
+  stamping, filtered-only helper blocks smoothed frames, and smoothed
+  hard-label accuracy > filtered accuracy when compared against the
+  Markov chain's generative latent labels. (Originally Sharpe-based, but
+  margin was noise-level on CI — 0.310 vs 0.304 — so reformulated as
+  posterior accuracy vs ground truth for a reliable ordering signal.)
 - `tests/lookahead_gates/test_hmm_one_bar_delay.py` — Gate 2 extension:
   row-locality under shift, truncation doesn't change past labels,
   one-bar delay agreement ≥99%.
@@ -257,3 +260,10 @@ Dependencies added (`[project.optional-dependencies].hmm`): torch 2.11
 
 GEX features slot in next — Theta Terminal backfill into tuple-axes is
 the next sprint once disk plan lands.
+
+**CI:** Pipeline green on d7aeb0a (all 10 active steps — install, ruff
+format, ruff lint, mypy strict, unit tests, lookahead gates). Required
+additions: `uv sync --extra dev --extra hmm` with `UV_EXTRA_INDEX_URL`
+for CPU torch, Python pinned to 3.12.8, `PYTHONWARNINGS=ignore::SyntaxWarning`
+on pytest steps to suppress apricot 0.6.1 docstring SyntaxWarning on
+compile-time (pytest promotes warnings-to-errors by default).
