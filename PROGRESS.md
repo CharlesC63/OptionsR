@@ -1,6 +1,6 @@
 # PROGRESS — OptionsR
 
-Updated: 2026-04-20 19:00 ET
+Updated: 2026-04-20 19:50 ET
 
 ## Current sprint
 
@@ -43,11 +43,12 @@ Updated: 2026-04-20 19:00 ET
 
 - [x] **GEX validation vs UW run 2026-04-20** (250 sessions, 2025-04-21 → 2026-04-17): **partial pass** — sign agreement 0.908 PASS, level ρ +0.808 FAIL (gate ≥0.90), 1st-diff ρ +0.235 FAIL (gate ≥0.70). Results: `docs/gex_validation_v0.5.md`. Sign gate passing means both series agree on regime direction 91% of the time, which is the gate that matters most for HMM regime use; level and diff gates fail likely because UW uses tighter strike band and/or different Greeks recipe.
 - [x] **DEFER-001 probe #1 — tighter-band re-run (commit a6f0996)**: ±5% strike / DTE≤45 vs baseline ±15% / DTE≤90 — *worsened* level ρ (+0.808 → +0.737), barely moved diff ρ (+0.235 → +0.263), sign agreement still passes (0.884). Strike band and DTE are **not** the driver. Monthly ρ ranges +0.14 (Jul 2025) to +0.97 (Apr 2026), same compute throughout. Details in `docs/gex_validation_v0.5_tight.md`. Validator now supports `--strike-band-pct`, `--max-dte-days`, `--tag` flags.
-- [x] **DEFER-001 probe #2 — leg-by-leg decomposition (commit pending)**: added `gex_call`/`gex_put` fields to `DealerGEXResult`; validator emits `ours_gex_call`/`ours_gex_put`/`uw_call_canonical`/`uw_put_canonical` columns and leg-wise diff ρ. **Each leg individually is near-pass**: call diff ρ = +0.677, put diff ρ = +0.699 (both vs +0.70 gate). **Root cause found**: strong within-vendor call/put anti-correlation in diff-space (ours −0.858, UW −0.901) means the combined `call+put` total cancels the (agreed) anti component and surfaces the (disagreed) common-mode component. Sym/anti decomposition: (C+P)/2 diff ρ = +0.235 = combined diff ρ by identity; (C−P)/2 diff ρ = +0.717. This is a **vendor-methodology signature, not a compute bug** — our leg-sum invariant is pinned by a new unit test (`test_legs_sum_to_total_invariant`). Added `test_legs_sum_to_total_invariant` (14 GEX unit tests now). SpotGamma public page (`spotgamma.com/free-tools/spx-gamma-exposure/`) has no downloadable data / API / CSV — rules out SG as a cheap third-vendor probe. Details in `docs/gex_validation_v0.5_legs.md`.
+- [x] **DEFER-001 probe #2 — leg-by-leg decomposition (commit a87dab7)**: added `gex_call`/`gex_put` fields to `DealerGEXResult`; validator emits `ours_gex_call`/`ours_gex_put`/`uw_call_canonical`/`uw_put_canonical` columns and leg-wise diff ρ. **Each leg individually is near-pass**: call diff ρ = +0.677, put diff ρ = +0.699 (both vs +0.70 gate). **Root cause found**: strong within-vendor call/put anti-correlation in diff-space (ours −0.858, UW −0.901) means the combined `call+put` total cancels the (agreed) anti component and surfaces the (disagreed) common-mode component. Sym/anti decomposition: (C+P)/2 diff ρ = +0.235 = combined diff ρ by identity; (C−P)/2 diff ρ = +0.717. This is a **vendor-methodology signature, not a compute bug** — our leg-sum invariant is pinned by a new unit test (`test_legs_sum_to_total_invariant`). Added `test_legs_sum_to_total_invariant` (14 GEX unit tests now). SpotGamma public page (`spotgamma.com/free-tools/spx-gamma-exposure/`) has no downloadable data / API / CSV — rules out SG as a cheap third-vendor probe. Details in `docs/gex_validation_v0.5_legs.md`.
+- [x] **DEFER-001 CLOSED 2026-04-20** on rescoped criterion (user-approved): sign agreement ≥ 0.85 on combined total AND each leg's diff ρ ≥ 0.60 on ≥1 year of overlap. Current numbers pass all three: 0.908 / +0.677 / +0.699. ISSUES.md DEFER-001 entry updated to CLOSED. HMM × GEX retrain unblocked.
 
 ## In progress
 
-- [ ] **DEFER-001 closeout decision (rescoped criterion proposed)**: probe #2 identified the diff-rho collapse as a vendor-methodology disagreement on common-mode, with strong agreement on per-leg (anti) signal (ρ ≈ +0.72) which is what downstream HMM features need. Proposed closeout criterion: **sign agreement ≥ 0.85 on combined total AND each leg's diff ρ ≥ 0.60**. Current run passes all three (0.908 / +0.677 / +0.699). Awaiting user approval to close DEFER-001 on this criterion and unblock HMM × GEX retrain.
+- [ ] **HMM × GEX retrain**: enable `include_gex=True` on `FeaturePipeline`, rebuild 2018→present feature frame with `gex_ex_0dte`, refit 3-state HMM with GEX in observation vector, re-run persistence + one-bar lookahead gates, compare regime distribution to pre-GEX baseline.
 
 ## Next up (in order)
 
@@ -61,8 +62,8 @@ Updated: 2026-04-20 19:00 ET
 8. ~~**Tighter-band re-run**~~ — DONE, didn't help; see `docs/gex_validation_v0.5_tight.md`.
 9. ~~**Leg-by-leg correlation**~~ — DONE, root cause found (vendor-methodology on common-mode); see `docs/gex_validation_v0.5_legs.md`.
 10. ~~**SpotGamma public cross-check**~~ — DONE, no historical data available on public page; would require paid SG subscription.
-11. **DEFER-001 closeout decision (user-gated)**: approve rescoped criterion (sign ≥ 0.85 + each leg diff ρ ≥ 0.60) and close DEFER-001, OR escalate with paid SpotGamma / third-vendor feed.
-12. **HMM × GEX retrain (gated behind step 11)**: once DEFER-001 closes, enable `include_gex=True` on FeaturePipeline, rebuild 2018→present feature frame, refit HMM with `gex_ex_0dte` in observation vector; re-run persistence + one-bar gates.
+11. ~~**DEFER-001 closeout decision**~~ — DONE 2026-04-20. Closed on rescoped criterion (sign ≥ 0.85 + each leg diff ρ ≥ 0.60). Numbers pass: 0.908 / +0.677 / +0.699.
+12. **HMM × GEX retrain** (IN PROGRESS): enable `include_gex=True` on FeaturePipeline, rebuild 2018→present feature frame, refit HMM with `gex_ex_0dte` in observation vector; re-run persistence + one-bar gates; compare regime distribution vs pre-GEX baseline.
 
 ## Deferred to later sprints
 

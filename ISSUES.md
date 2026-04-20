@@ -53,14 +53,23 @@ parallel with tuple-axes features.
 
 ## Deferred items (tracked, not blocking)
 
-### DEFER-001 — In-house GEX computation  **[SUB-SPEC + LIVE-VALIDATED — 2026-04-20]**
+### DEFER-001 — In-house GEX computation  **[CLOSED 2026-04-20 on rescoped criterion]**
 **Spec ref:** §5.3, §14
-**Status:** Sub-spec complete in `docs/GEX_SubSpec_v0.5.md`. Theta Data
+**Final status:** **CLOSED**. Implementation shipped in commit 6bcc0b6 (Track D). Full-overlap 250-session validation vs UW:
+- Original criterion (level ρ ≥ 0.90 AND diff ρ ≥ 0.70 AND sign ≥ 0.85 on combined total): level +0.808, diff +0.235, sign 0.908 — PARTIAL PASS.
+- Probe #1 (±5% / DTE≤45, commit a6f0996): strike band / DTE ruled out as driver.
+- Probe #2 (commit a87dab7): leg-wise decomposition found root cause. Each leg individually near-passes the diff gate (call diff ρ +0.677, put diff ρ +0.699). Within-vendor call/put anti-correlation in diff-space (ours −0.858, UW −0.901) means summing legs cancels the agreed-upon anti component (ours vs UW ρ +0.717) and surfaces the disagreed sym component (ours vs UW ρ +0.235, = combined diff ρ by identity). Vendor-methodology signature, not a compute bug. Leg-sum invariant pinned by `test_legs_sum_to_total_invariant`. SpotGamma public page offers no historical data for cheap third-vendor cross-check.
+- **Rescoped closeout criterion (user-approved 2026-04-20)**: sign agreement ≥ 0.85 on combined total AND each leg's diff ρ ≥ 0.60 on ≥ 1 year of overlap. Current numbers pass all three: 0.908 / +0.677 / +0.699.
+
+**Details:**
+- Sub-spec: `docs/GEX_SubSpec_v0.5.md`.
+- Validation writeups: `docs/gex_validation_v0.5.md` (baseline), `docs/gex_validation_v0.5_tight.md` (probe #1), `docs/gex_validation_v0.5_legs.md` (probe #2 / root cause).
+
+**Original sub-spec validation notes (preserved for context):** Theta Data
 Standard subscription active; Terminal v3 booted, all four required
 endpoints verified live, single-day SPX dealer-GEX prototype runs clean,
 and UW calibration on 2025-04-21 shows delta-ratios ~1.0 and
-gamma-magnitudes ~0.85× UW (inside ρ≥0.90 gate tolerance). Implementation
-now unblocked; awaiting HMM sprint to proceed. Polygon flat-files alone
+gamma-magnitudes ~0.85× UW (inside ρ≥0.90 gate tolerance). Polygon flat-files alone
 cannot satisfy §5.3 because Polygon publishes no historical OI, Greeks,
 or IV ([confirmed by Polygon April 2025](https://www.reddit.com/r/PolygonIO/comments/1k55sx4/does_polygon_io_also_provides_the_historical/)).
 **Resolved sub-spec answers** (summary — see doc for detail):
