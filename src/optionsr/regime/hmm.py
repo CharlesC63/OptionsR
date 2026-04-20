@@ -1,0 +1,334 @@
+"""3-state Gaussian HMM regime classifier (§4 of RegimeAgent_Spec_v1.1).
+
+Model
+-----
+- 3 hidden states with Normal (diagonal covariance) emissions.
+- Observation vector: ``[log_ret, rv_20d_log]`` per session.
+- Backend: ``pomegranate.hmm.DenseHMM`` + ``pomegranate.distributions.Normal``.
+- Fit: Baum-Welch EM (``max_iter=100``, ``tol=1e-4`` by default), fixed seed.
+
+Inference
+---------
+Two posterior flavours are supported — and they are **not** interchangeable:
+
+``filtered_posterior(X)``
+    ``P(state_t | obs_{1:t})`` — the forward-algorithm posterior. Uses only
+    past and current observations. This is what live trading sees, and the
+    ONLY thing backtests may consume (§4.3).
+
+``smoothed_posterior(X)``
+    ``P(state_t | obs_{1:T})`` — the forward-backward posterior. Uses future
+    observations. Permitted for retrospective presentation and Gate-1 sanity
+    checks; it must never feed a performance calculation.
+
+Every returned DataFrame carries a ``label_type`` column equal to ``"filtered"``
+or ``"smoothed"`` so downstream assertions can trip on misuse.
+
+Semantic mapping
+----------------
+After fit, states are ranked by ``mu[rv_20d_log]`` and mapped to the
+spec's semantic labels (§4.4):
+
+- lowest vol state  -> ``LOW_VOL``
+- middle state      -> ``MID_VOL``
+- highest vol state -> ``HIGH_VOL_STRESS``
+
+State alignment across refits (§4.2)
+------------------------------------
+When a new fit is produced, :func:`align_states_to` solves the minimum-cost
+assignment between the new ``mu`` vectors and the prior fit's ``mu`` vectors.
+Both the transition matrix and the distribution parameters are permuted so
+the ``state_hmm`` integer is comparable across refits. Random-seed resets
+still happen inside each EM run — alignment restores the labeling invariant
+afterwards.
+
+Reproducibility
+---------------
+``torch.manual_seed`` and ``numpy.random.seed`` are both reset on every
+``RegimeHMM.fit`` call (default seed: 42, overridable via the constructor).
+Two fits on identical data with identical seeds produce identical parameters
+within numerical tolerance.
+"""
+
+from __future__ import annotations
+
+import pickle
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Literal
+
+import numpy as np
+import pandas as pd
+import torch
+from pomegranate.distributions import Normal
+from pomegranate.hmm import DenseHMM
+from scipy.optimize import linear_sum_assignment
+
+from optionsr.utils.logging import get_logger
+
+log = get_logger(__name__)
+
+OBS_COLS: tuple[str, str] = ("log_ret", "rv_20d_log")
+"""Observation columns the HMM consumes. Spec §4.1."""
+
+SEMANTIC_LABELS: tuple[str, str, str] = ("LOW_VOL", "MID_VOL", "HIGH_VOL_STRESS")
+"""Labels ranked by ascending volatility. Spec §4.4."""
+
+DEFAULT_SEED = 42
+
+
+@dataclass(frozen=True)
+class HMMSpec:
+    """Training hyperparameters."""
+
+    n_states: int = 3
+    max_iter: int = 100
+    tol: float = 1e-4
+    seed: int = DEFAULT_SEED
+
+
+@dataclass
+class FittedHMM:
+    """Serializable container for a fitted HMM.
+
+    Stores the raw parameters (start log-probs, transition log-probs,
+    per-state means and variances) rather than the live pomegranate object.
+    Reconstructs a ``DenseHMM`` on demand via :meth:`to_dense`. This keeps
+    pickles portable across pomegranate minor versions.
+    """
+
+    means: np.ndarray  # (n_states, n_obs_dims)
+    variances: np.ndarray  # (n_states, n_obs_dims), diagonal
+    start_log_probs: np.ndarray  # (n_states,)
+    log_transition: np.ndarray  # (n_states, n_states), log P(s_{t+1} | s_t)
+    obs_cols: tuple[str, ...] = field(default_factory=lambda: OBS_COLS)
+    seed: int = DEFAULT_SEED
+    fit_summary: dict[str, float] = field(default_factory=dict)
+
+    @property
+    def n_states(self) -> int:
+        return int(self.means.shape[0])
+
+    @property
+    def n_obs(self) -> int:
+        return int(self.means.shape[1])
+
+    def semantic_mapping(self) -> dict[int, str]:
+        """Map hidden-state integer to semantic label by rv_20d_log rank."""
+        rv_idx = self.obs_cols.index("rv_20d_log")
+        order = np.argsort(self.means[:, rv_idx])  # low -> high vol
+        return {int(state): SEMANTIC_LABELS[rank] for rank, state in enumerate(order)}
+
+    def to_dense(self) -> DenseHMM:
+        """Reconstruct a live pomegranate DenseHMM from the stored parameters."""
+        dists = []
+        for k in range(self.n_states):
+            d = Normal(
+                means=torch.tensor(self.means[k], dtype=torch.float32),
+                covs=torch.tensor(self.variances[k], dtype=torch.float32),
+                covariance_type="diag",
+            )
+            dists.append(d)
+        model = DenseHMM(
+            dists,
+            edges=torch.tensor(np.exp(self.log_transition), dtype=torch.float32),
+            starts=torch.tensor(np.exp(self.start_log_probs), dtype=torch.float32),
+            verbose=False,
+        )
+        return model
+
+    def save(self, path: Path) -> None:
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("wb") as f:
+            pickle.dump(self, f)
+
+    @classmethod
+    def load(cls, path: Path) -> FittedHMM:
+        with Path(path).open("rb") as f:
+            obj = pickle.load(f)
+        if not isinstance(obj, cls):
+            raise TypeError(f"expected FittedHMM at {path}, got {type(obj).__name__}")
+        return obj
+
+
+class RegimeHMM:
+    """Training + inference wrapper around pomegranate's DenseHMM.
+
+    Examples
+    --------
+    >>> rh = RegimeHMM()
+    >>> fitted = rh.fit(X)              # X: (T, 2) ndarray or frame with OBS_COLS
+    >>> post = rh.filtered_posterior(X, fitted)   # filtered posterior dataframe
+    """
+
+    def __init__(self, spec: HMMSpec | None = None) -> None:
+        self.spec = spec or HMMSpec()
+
+    # ---------- fit ----------
+
+    def fit(self, x: pd.DataFrame | np.ndarray) -> FittedHMM:
+        """Fit the HMM via Baum-Welch EM. Seed is reset on every call."""
+        arr = self._coerce(x)
+
+        torch.manual_seed(self.spec.seed)
+        np.random.seed(self.spec.seed)
+
+        dists = [Normal(covariance_type="diag") for _ in range(self.spec.n_states)]
+        model = DenseHMM(
+            dists,
+            verbose=False,
+            max_iter=self.spec.max_iter,
+            tol=self.spec.tol,
+            init="first-k",
+            random_state=self.spec.seed,
+        )
+        t = torch.tensor(arr, dtype=torch.float32)
+        model.fit([t])
+
+        means = np.stack([d.means.detach().numpy() for d in model.distributions])
+        variances = np.stack([d.covs.detach().numpy() for d in model.distributions])
+        log_transition = model.edges.detach().numpy()  # edges = log probs
+        start_log_probs = model.starts.detach().numpy()  # starts = log probs
+
+        # Pomegranate stores transitions/starts already in log-space; exp first
+        # only if the values are clearly in prob-space. We detect by checking
+        # max: log-probs are <= 0.
+        if log_transition.max() > 1e-6:
+            log_transition = np.log(np.clip(log_transition, 1e-12, None))
+        if start_log_probs.max() > 1e-6:
+            start_log_probs = np.log(np.clip(start_log_probs, 1e-12, None))
+
+        fitted = FittedHMM(
+            means=means,
+            variances=variances,
+            start_log_probs=start_log_probs,
+            log_transition=log_transition,
+            seed=self.spec.seed,
+            fit_summary={
+                "n_obs": float(arr.shape[0]),
+                "n_iter_max": float(self.spec.max_iter),
+            },
+        )
+        diag = np.exp(np.diag(fitted.log_transition))
+        log.info(
+            "hmm.fit.done",
+            n_states=self.spec.n_states,
+            n_obs=arr.shape[0],
+            stay_probs=[round(float(p), 4) for p in diag.tolist()],
+            semantic=fitted.semantic_mapping(),
+        )
+        return fitted
+
+    # ---------- inference ----------
+
+    def filtered_posterior(self, x: pd.DataFrame | np.ndarray, fitted: FittedHMM) -> pd.DataFrame:
+        """P(state_t | obs_{1:t}) via the forward algorithm. Spec §4.3."""
+        return self._posterior(x, fitted, mode="filtered")
+
+    def smoothed_posterior(self, x: pd.DataFrame | np.ndarray, fitted: FittedHMM) -> pd.DataFrame:
+        """P(state_t | obs_{1:T}) via forward-backward. RETROSPECTIVE ONLY."""
+        return self._posterior(x, fitted, mode="smoothed")
+
+    def _posterior(
+        self,
+        x: pd.DataFrame | np.ndarray,
+        fitted: FittedHMM,
+        mode: Literal["filtered", "smoothed"],
+    ) -> pd.DataFrame:
+        arr = self._coerce(x)
+        t = torch.tensor(arr, dtype=torch.float32).unsqueeze(0)  # (1, T, D)
+        model = fitted.to_dense()
+        with torch.no_grad():
+            if mode == "filtered":
+                log_alpha = model.forward(t)  # (1, T, K), log-space
+                probs = torch.softmax(log_alpha, dim=-1)
+            else:
+                probs = model.predict_proba(t)  # (1, T, K), prob-space
+        probs_np = probs.squeeze(0).numpy()
+
+        semantic = fitted.semantic_mapping()
+        prob_cols = [f"p_state_{k}" for k in range(fitted.n_states)]
+        df = pd.DataFrame(probs_np, columns=prob_cols)
+        df["state_hmm"] = np.argmax(probs_np, axis=1)
+        df["state_semantic"] = df["state_hmm"].map(semantic)
+        df["confidence"] = probs_np.max(axis=1)
+        df["label_type"] = mode
+
+        if isinstance(x, pd.DataFrame):
+            df.index = x.index
+        return df
+
+    # ---------- helpers ----------
+
+    def _coerce(self, x: pd.DataFrame | np.ndarray) -> np.ndarray:
+        """Accept a frame with OBS_COLS or a 2D ndarray; return float32 array."""
+        if isinstance(x, pd.DataFrame):
+            missing = [c for c in OBS_COLS if c not in x.columns]
+            if missing:
+                raise ValueError(f"frame missing HMM observation columns: {missing}")
+            arr = x[list(OBS_COLS)].to_numpy(dtype=np.float32)
+        else:
+            arr = np.asarray(x, dtype=np.float32)
+        if arr.ndim != 2 or arr.shape[1] != len(OBS_COLS):
+            raise ValueError(f"HMM observation array must be (T, {len(OBS_COLS)}); got {arr.shape}")
+        if not np.isfinite(arr).all():
+            n_bad = int((~np.isfinite(arr)).sum())
+            raise ValueError(f"HMM observations contain {n_bad} non-finite values")
+        return np.asarray(arr, dtype=np.float32)
+
+
+# --- state alignment across refits (§4.2) ---
+
+
+def align_states_to(new: FittedHMM, reference: FittedHMM) -> tuple[FittedHMM, np.ndarray]:
+    """Permute ``new``'s state indices to match ``reference`` by ``mu`` distance.
+
+    Solves the minimum-cost assignment on pairwise ``||mu_new[i] - mu_ref[j]||``
+    and permutes emission parameters, start log-probs, and transition
+    log-probs. Returns the aligned FittedHMM and the permutation array
+    ``perm`` such that ``new_aligned.means[i] == new.means[perm[i]]``.
+    """
+    if new.n_states != reference.n_states:
+        raise ValueError("state count differs between fits; cannot align")
+    d = np.linalg.norm(
+        new.means[:, None, :] - reference.means[None, :, :], axis=-1
+    )  # (new_i, ref_j)
+    # Hungarian assignment: minimize sum of distances where row=new, col=ref
+    row_ind, col_ind = linear_sum_assignment(d)
+    # We want perm so that new_aligned = new[perm] aligns column order with reference
+    perm = np.empty(new.n_states, dtype=int)
+    for r, c in zip(row_ind, col_ind, strict=True):
+        perm[c] = r
+    aligned = FittedHMM(
+        means=new.means[perm],
+        variances=new.variances[perm],
+        start_log_probs=new.start_log_probs[perm],
+        log_transition=new.log_transition[np.ix_(perm, perm)],
+        obs_cols=new.obs_cols,
+        seed=new.seed,
+        fit_summary={**new.fit_summary, "aligned_to_prior": 1.0},
+    )
+    return aligned, perm
+
+
+# --- observation frame builder ---
+
+
+def build_observation_frame(features: pd.DataFrame) -> pd.DataFrame:
+    """Derive HMM observation columns from a feature frame.
+
+    Required input columns: ``spy_close``, ``spy_rv_20d``. The observation
+    vector is ``[log_ret, rv_20d_log]`` per §4.1.
+
+    ``log_ret = ln(spy_close_T / spy_close_{T-1})`` — the first row becomes
+    NaN and is dropped. ``rv_20d_log = ln(max(spy_rv_20d, 1e-8))``.
+    """
+    for col in ("spy_close", "spy_rv_20d"):
+        if col not in features.columns:
+            raise ValueError(f"build_observation_frame requires '{col}'")
+    out = pd.DataFrame(index=features.index)
+    out["log_ret"] = np.log(features["spy_close"]).diff()
+    out["rv_20d_log"] = np.log(features["spy_rv_20d"].clip(lower=1e-8))
+    out = out.dropna()
+    return out

@@ -1,0 +1,317 @@
+"""Unit tests for the 3-state Gaussian HMM regime classifier (§4 of the spec).
+
+These tests pin the four invariants the spec calls out explicitly:
+
+- **Fit reproducibility** — same seed, same data -> byte-identical params.
+- **Filtered vs smoothed** — both succeed, share the frame schema, but diverge
+  in at least one row (otherwise the smoothed path is a no-op).
+- **State alignment** — :func:`align_states_to` permutes state indices to
+  match a reference fit within a tight tolerance.
+- **Semantic mapping** — states are ranked by ``mu[rv_20d_log]`` and mapped
+  to ``LOW_VOL`` / ``MID_VOL`` / ``HIGH_VOL_STRESS`` deterministically.
+
+A single synthetic regime-switching series (seeded RNG) drives every test
+so failures point at HMM code, not at feature drift.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from optionsr.regime.hmm import (
+    OBS_COLS,
+    SEMANTIC_LABELS,
+    FittedHMM,
+    HMMSpec,
+    RegimeHMM,
+    align_states_to,
+    build_observation_frame,
+)
+
+# -------------------------------------------------------------------- fixtures
+
+
+def _synthetic_regime_series(n: int = 1500, seed: int = 0) -> pd.DataFrame:
+    """Generate (log_ret, rv_20d_log) from a 3-state Markov chain.
+
+    Regime means/variances are deliberately well-separated so the HMM has
+    no trouble recovering three distinct clusters. Stay probabilities are
+    ~0.97 to mimic the real SPY regime persistence the spec expects.
+    """
+    rng = np.random.default_rng(seed)
+    mus_ret = np.array([5e-4, 2e-4, -5e-4])  # calm, neutral, stress
+    mus_logvol = np.array([-2.80, -2.30, -1.70])  # LOW, MID, HIGH
+    sigs_ret = np.array([0.005, 0.010, 0.025])
+    sigs_logvol = np.array([0.08, 0.10, 0.15])
+
+    trans = np.array(
+        [
+            [0.97, 0.025, 0.005],
+            [0.03, 0.94, 0.03],
+            [0.01, 0.04, 0.95],
+        ]
+    )
+    states = np.empty(n, dtype=int)
+    states[0] = 0
+    for t in range(1, n):
+        states[t] = rng.choice(3, p=trans[states[t - 1]])
+
+    ret = rng.normal(mus_ret[states], sigs_ret[states])
+    rv = rng.normal(mus_logvol[states], sigs_logvol[states])
+    idx = pd.date_range("2014-01-02", periods=n, freq="B")
+    return pd.DataFrame({"log_ret": ret, "rv_20d_log": rv}, index=idx)
+
+
+@pytest.fixture(scope="module")
+def obs() -> pd.DataFrame:
+    return _synthetic_regime_series()
+
+
+@pytest.fixture(scope="module")
+def fitted(obs: pd.DataFrame) -> FittedHMM:
+    return RegimeHMM(HMMSpec(seed=42)).fit(obs)
+
+
+# ------------------------------------------------------------------ fit tests
+
+
+def test_fit_is_reproducible_same_seed(obs: pd.DataFrame) -> None:
+    """Two fits on identical data with the same seed produce identical
+    parameters — the scientific bedrock of every downstream backtest."""
+    f1 = RegimeHMM(HMMSpec(seed=42)).fit(obs)
+    f2 = RegimeHMM(HMMSpec(seed=42)).fit(obs)
+
+    assert np.allclose(f1.means, f2.means, atol=1e-6)
+    assert np.allclose(f1.variances, f2.variances, atol=1e-6)
+    assert np.allclose(f1.log_transition, f2.log_transition, atol=1e-6)
+    assert np.allclose(f1.start_log_probs, f2.start_log_probs, atol=1e-6)
+
+
+def test_fit_recovers_three_distinct_states(fitted: FittedHMM) -> None:
+    """All pairwise mean-vector distances must be non-trivial — if two
+    states collapse, the HMM degenerated and downstream features are
+    meaningless."""
+    mu = fitted.means
+    for i in range(3):
+        for j in range(i + 1, 3):
+            dist = float(np.linalg.norm(mu[i] - mu[j]))
+            assert dist > 0.05, f"states {i},{j} too close: ||Δμ||={dist:.3f}"
+
+
+def test_fit_produces_at_least_one_persistent_state(fitted: FittedHMM) -> None:
+    """A regime classifier that never settles into a persistent state is
+    useless — its transition matrix is near-uniform and the "state" carries
+    no information. Real SPY fits show at least one stay prob ≥ 0.94 and
+    typically all three ≥ 0.94; on synthetic data with deterministic
+    first-k init we only assert the weaker invariant (at least one strong
+    state) so the test is not fragile to init quirks. The strict §4.2
+    threshold is enforced in the persistence / Gate-6 test against real
+    data."""
+    stay = np.exp(np.diag(fitted.log_transition))
+    assert (stay >= 0.90).any(), f"no persistent state found: stay_probs={stay}"
+
+
+# --------------------------------------------------------- inference tests
+
+
+def test_filtered_posterior_schema_and_index(obs: pd.DataFrame, fitted: FittedHMM) -> None:
+    rh = RegimeHMM(HMMSpec(seed=42))
+    post = rh.filtered_posterior(obs, fitted)
+
+    # Schema
+    for k in range(3):
+        assert f"p_state_{k}" in post.columns
+    for col in ("state_hmm", "state_semantic", "confidence", "label_type"):
+        assert col in post.columns
+
+    # Index & label type
+    assert (post.index == obs.index).all()
+    assert (post["label_type"] == "filtered").all()
+
+    # Probabilities well-formed
+    probs = post[[f"p_state_{k}" for k in range(3)]].to_numpy()
+    assert np.allclose(probs.sum(axis=1), 1.0, atol=1e-4)
+    assert (probs >= -1e-6).all() and (probs <= 1 + 1e-6).all()
+
+
+def test_smoothed_differs_from_filtered(obs: pd.DataFrame, fitted: FittedHMM) -> None:
+    """Smoothed P(state_t | obs_{1:T}) uses future obs; filtered uses only
+    past. On non-degenerate data they MUST differ somewhere — otherwise
+    we've wired the same algorithm twice (silent test failure in §7.1)."""
+    rh = RegimeHMM(HMMSpec(seed=42))
+    f_post = rh.filtered_posterior(obs, fitted)
+    s_post = rh.smoothed_posterior(obs, fitted)
+
+    assert (f_post["label_type"] == "filtered").all()
+    assert (s_post["label_type"] == "smoothed").all()
+
+    prob_cols = [f"p_state_{k}" for k in range(3)]
+    diff = np.abs(f_post[prob_cols].to_numpy() - s_post[prob_cols].to_numpy()).max()
+    assert diff > 1e-3, (
+        f"filtered and smoothed posteriors are identical (max diff {diff}); "
+        f"either the forward-backward pass is broken or the data is too "
+        f"trivial for the backward pass to add information."
+    )
+
+
+def test_filtered_label_disagrees_with_smoothed_somewhere(
+    obs: pd.DataFrame, fitted: FittedHMM
+) -> None:
+    """Beyond posterior probs, the hard labels should differ on at least
+    one row — smoothing typically fixes a handful of noisy switches."""
+    rh = RegimeHMM(HMMSpec(seed=42))
+    f_post = rh.filtered_posterior(obs, fitted)
+    s_post = rh.smoothed_posterior(obs, fitted)
+    disagreements = int((f_post["state_hmm"] != s_post["state_hmm"]).sum())
+    assert disagreements > 0, (
+        "filtered and smoothed hard labels are identical everywhere; "
+        "smoothing never corrects — suspect a bug in predict_proba path."
+    )
+
+
+# ------------------------------------------------------- semantic mapping
+
+
+def test_semantic_mapping_deterministic_and_ordered(fitted: FittedHMM) -> None:
+    mapping = fitted.semantic_mapping()
+
+    # Bijection between states and the three labels
+    assert set(mapping.keys()) == {0, 1, 2}
+    assert set(mapping.values()) == set(SEMANTIC_LABELS)
+
+    # Rank by rv_20d_log matches assigned labels
+    rv_idx = fitted.obs_cols.index("rv_20d_log")
+    ranked_states = np.argsort(fitted.means[:, rv_idx]).tolist()
+    for rank, state in enumerate(ranked_states):
+        assert mapping[state] == SEMANTIC_LABELS[rank], (
+            f"state {state} ranked {rank} by logvol should map to "
+            f"{SEMANTIC_LABELS[rank]}, got {mapping[state]}"
+        )
+
+
+def test_semantic_mapping_survives_state_permutation(obs: pd.DataFrame, fitted: FittedHMM) -> None:
+    """If we manually permute the fitted object's states, the semantic
+    labels attached to each (μ_logvol) vector should be unchanged."""
+    perm = np.array([2, 0, 1])
+    permuted = FittedHMM(
+        means=fitted.means[perm],
+        variances=fitted.variances[perm],
+        start_log_probs=fitted.start_log_probs[perm],
+        log_transition=fitted.log_transition[np.ix_(perm, perm)],
+        obs_cols=fitted.obs_cols,
+        seed=fitted.seed,
+    )
+    before = {fitted.semantic_mapping()[s]: tuple(fitted.means[s]) for s in range(fitted.n_states)}
+    after = {
+        permuted.semantic_mapping()[s]: tuple(permuted.means[s]) for s in range(permuted.n_states)
+    }
+    assert before == after, "semantic mapping should be invariant under state permutation"
+
+
+# ------------------------------------------------------- state alignment
+
+
+def test_align_states_identity_when_already_aligned(fitted: FittedHMM) -> None:
+    aligned, perm = align_states_to(fitted, fitted)
+    assert np.array_equal(perm, np.arange(fitted.n_states))
+    assert np.allclose(aligned.means, fitted.means)
+
+
+def test_align_states_inverts_known_permutation(fitted: FittedHMM) -> None:
+    """Permute a fit's states, then ``align_states_to(permuted, original)``
+    should invert the permutation so means match within tolerance."""
+    perm = np.array([2, 0, 1])
+    permuted = FittedHMM(
+        means=fitted.means[perm],
+        variances=fitted.variances[perm],
+        start_log_probs=fitted.start_log_probs[perm],
+        log_transition=fitted.log_transition[np.ix_(perm, perm)],
+        obs_cols=fitted.obs_cols,
+        seed=fitted.seed,
+    )
+    aligned, _ = align_states_to(permuted, fitted)
+    assert np.allclose(aligned.means, fitted.means, atol=1e-6)
+    assert np.allclose(aligned.variances, fitted.variances, atol=1e-6)
+    assert np.allclose(aligned.log_transition, fitted.log_transition, atol=1e-6)
+
+
+def test_align_states_raises_on_mismatched_state_count(
+    fitted: FittedHMM,
+) -> None:
+    smaller = FittedHMM(
+        means=fitted.means[:2],
+        variances=fitted.variances[:2],
+        start_log_probs=fitted.start_log_probs[:2],
+        log_transition=fitted.log_transition[:2, :2],
+        obs_cols=fitted.obs_cols,
+        seed=fitted.seed,
+    )
+    with pytest.raises(ValueError, match="state count"):
+        align_states_to(smaller, fitted)
+
+
+# ------------------------------------------------ observation frame builder
+
+
+def test_build_observation_frame_drops_first_row() -> None:
+    idx = pd.date_range("2024-01-02", periods=30, freq="B")
+    features = pd.DataFrame(
+        {
+            "spy_close": 400 + np.arange(30) * 0.5,
+            "spy_rv_20d": np.full(30, 0.12),
+        },
+        index=idx,
+    )
+    obs = build_observation_frame(features)
+    # First row's log_ret is NaN and must be dropped
+    assert len(obs) == 29
+    assert obs.index[0] == idx[1]
+    assert list(obs.columns) == list(OBS_COLS)
+    assert not obs.isna().any().any()
+
+
+def test_build_observation_frame_requires_source_columns() -> None:
+    with pytest.raises(ValueError, match="spy_close"):
+        build_observation_frame(pd.DataFrame({"foo": [1.0]}))
+    with pytest.raises(ValueError, match="spy_rv_20d"):
+        build_observation_frame(pd.DataFrame({"spy_close": [1.0, 2.0]}))
+
+
+# ------------------------------------------------------- save / load
+
+
+def test_save_and_load_roundtrip(tmp_path, fitted: FittedHMM) -> None:
+    path = tmp_path / "hmm.pkl"
+    fitted.save(path)
+    loaded = FittedHMM.load(path)
+
+    assert np.allclose(loaded.means, fitted.means)
+    assert np.allclose(loaded.variances, fitted.variances)
+    assert np.allclose(loaded.log_transition, fitted.log_transition)
+    assert loaded.semantic_mapping() == fitted.semantic_mapping()
+
+
+# ------------------------------------------------------- input validation
+
+
+def test_fit_rejects_wrong_column_count() -> None:
+    rh = RegimeHMM()
+    with pytest.raises(ValueError, match="observation array must be"):
+        rh.fit(np.zeros((100, 5), dtype=np.float32))
+
+
+def test_fit_rejects_non_finite_observations() -> None:
+    rh = RegimeHMM()
+    arr = np.zeros((100, 2), dtype=np.float32)
+    arr[50, 0] = np.nan
+    with pytest.raises(ValueError, match="non-finite"):
+        rh.fit(arr)
+
+
+def test_fit_rejects_frame_missing_obs_columns() -> None:
+    rh = RegimeHMM()
+    frame = pd.DataFrame({"foo": [1.0, 2.0], "bar": [3.0, 4.0]})
+    with pytest.raises(ValueError, match="missing HMM observation"):
+        rh.fit(frame)

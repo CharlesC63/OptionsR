@@ -209,3 +209,51 @@ without env vars.
 
 Next up: HMM sprint (baseline + tuple-axes features only; GEX comes
 later after Theta subscription fully integrated).
+
+### Track C HMM sprint — 2026-04-20 (evening) — DONE
+
+3-state Gaussian HMM from spec §4 shipped end-to-end with validation
+gates from §7.
+
+**Module** (`src/optionsr/regime/hmm.py`, 341 lines):
+- `OBS_COLS = ("log_ret", "rv_20d_log")` — §4.1 observation vector.
+- `HMMSpec` dataclass: n_states=3, max_iter=100, tol=1e-4, seed=42.
+- `FittedHMM` dataclass: serializable params (means, diag covs, start &
+  transition log-probs) + `save`/`load`/`to_dense`/`semantic_mapping`.
+- `RegimeHMM.fit()`: Baum-Welch via pomegranate DenseHMM with
+  `init="first-k"` + `random_state=seed` — byte-identical fits on identical
+  data (verified max |Δmeans| = 0.0 across repeated fits).
+- `filtered_posterior()` via `model.forward(X)` → softmax of log-alpha.
+- `smoothed_posterior()` via `model.predict_proba(X)` — stamped
+  `label_type="smoothed"`; gated out of backtests.
+- `align_states_to()` uses Hungarian assignment on μ-distance for
+  refit label invariance.
+- `build_observation_frame()` derives obs from existing features parquet.
+
+**CLI** (`src/optionsr/regime/hmm_cli.py`): `fit` and `infer` subcommands.
+End-to-end smoke: fit 2014-2023 (2515 obs), stay probs 0.983 / 0.961 / 0.966 —
+all ≥0.96, well above §4.2 target. 2024 filtered inference: 182 MID /
+37 LOW / 33 HIGH.
+
+**Tests added (27 new, all green):**
+- `tests/unit/test_hmm.py` — 17 tests: fit reproducibility, three-state
+  recovery, posterior schema, filtered vs smoothed divergence, semantic
+  mapping determinism, state-alignment round-trip, save/load, input
+  validation.
+- `tests/unit/test_hmm_persistence.py` — Gate 6: median ≥10 sessions,
+  p90 ≥25, across 3 different seeds on real SPY 2014-2024.
+- `tests/lookahead_gates/test_hmm_filtered_only.py` — Gate 1: label-type
+  stamping, filtered-only helper blocks smoothed frames, smoothed Sharpe
+  > filtered Sharpe on regime-conditional signal.
+- `tests/lookahead_gates/test_hmm_one_bar_delay.py` — Gate 2 extension:
+  row-locality under shift, truncation doesn't change past labels,
+  one-bar delay agreement ≥99%.
+
+Full suite: 86 passed / 5 skipped (integration w/o env vars). ruff
+format, ruff check, mypy strict all clean.
+
+Dependencies added (`[project.optional-dependencies].hmm`): torch 2.11
+(CPU wheel), pomegranate 1.1.2, scikit-learn, numba, llvmlite.
+
+GEX features slot in next — Theta Terminal backfill into tuple-axes is
+the next sprint once disk plan lands.
