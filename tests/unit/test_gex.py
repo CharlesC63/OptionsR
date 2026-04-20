@@ -96,6 +96,17 @@ def test_sign_convention_calls_negative_puts_positive() -> None:
     assert result.gex_put > 0, f"put GEX should be positive, got {result.gex_put}"
 
 
+def test_legs_sum_to_total_invariant() -> None:
+    """gex_call + gex_put must equal gex_total on any compute.
+
+    Invariant used by the validation script's leg-by-leg probe
+    (docs/gex_validation_v0.5_legs.md).
+    """
+    session = date(2025, 4, 1)
+    result = compute_dealer_gex(_tiny_chain(session), session_date=session)
+    assert result.gex_call + result.gex_put == pytest.approx(result.gex_total, abs=1e-6)
+
+
 def test_hand_computed_aggregate_matches() -> None:
     """Exact match against hand-computed totals for the tiny chain."""
     session = date(2025, 4, 1)

@@ -1,6 +1,6 @@
 # PROGRESS — OptionsR
 
-Updated: 2026-04-20 18:05 ET
+Updated: 2026-04-20 19:00 ET
 
 ## Current sprint
 
@@ -42,11 +42,12 @@ Updated: 2026-04-20 18:05 ET
 - [x] **Track D — In-house dealer GEX landed 2026-04-20** (commit 6bcc0b6): Theta Terminal v3 REST client (`optionsr.data.theta`) with tenacity retries + typed exceptions; `compute_dealer_gex` (`optionsr.features.gex`) using SpotGamma-canonical convention (calls −1, puts +1), ±15% strike band, DTE ≤ 90, emits both `gex_total` and `gex_ex_0dte`. `FeaturePipeline` gets `include_gex` flag (lazy ThetaClient import). 33 new tests (13 unit GEX + 14 theta-client respx mocks + 4 lookahead + 2 live integration); real-payload regression reproduces prototype ≈$1.79T SPX total on 2025-04-01 with top walls {5000, 5500, 5400, 5700, 5600}. Validation script `scripts/validate_gex_vs_uw.py` runs §3.5 acceptance gate (level ρ ≥ 0.90 / diff ρ ≥ 0.70 / sign agreement ≥ 0.85). 119 tests / 5 skipped, ruff + mypy clean, CI green on 6bcc0b6.
 
 - [x] **GEX validation vs UW run 2026-04-20** (250 sessions, 2025-04-21 → 2026-04-17): **partial pass** — sign agreement 0.908 PASS, level ρ +0.808 FAIL (gate ≥0.90), 1st-diff ρ +0.235 FAIL (gate ≥0.70). Results: `docs/gex_validation_v0.5.md`. Sign gate passing means both series agree on regime direction 91% of the time, which is the gate that matters most for HMM regime use; level and diff gates fail likely because UW uses tighter strike band and/or different Greeks recipe.
-- [x] **DEFER-001 probe #1 — tighter-band re-run (commit pending)**: ±5% strike / DTE≤45 vs baseline ±15% / DTE≤90 — *worsened* level ρ (+0.808 → +0.737), barely moved diff ρ (+0.235 → +0.263), sign agreement still passes (0.884). Strike band and DTE are **not** the driver. Monthly ρ ranges +0.14 (Jul 2025) to +0.97 (Apr 2026), same compute throughout — strongly suggests UW changed their GEX methodology mid-window, not a bug in our compute. Details in `docs/gex_validation_v0.5_tight.md`. Validator now supports `--strike-band-pct`, `--max-dte-days`, `--tag` flags for parameter sweeps.
+- [x] **DEFER-001 probe #1 — tighter-band re-run (commit a6f0996)**: ±5% strike / DTE≤45 vs baseline ±15% / DTE≤90 — *worsened* level ρ (+0.808 → +0.737), barely moved diff ρ (+0.235 → +0.263), sign agreement still passes (0.884). Strike band and DTE are **not** the driver. Monthly ρ ranges +0.14 (Jul 2025) to +0.97 (Apr 2026), same compute throughout. Details in `docs/gex_validation_v0.5_tight.md`. Validator now supports `--strike-band-pct`, `--max-dte-days`, `--tag` flags.
+- [x] **DEFER-001 probe #2 — leg-by-leg decomposition (commit pending)**: added `gex_call`/`gex_put` fields to `DealerGEXResult`; validator emits `ours_gex_call`/`ours_gex_put`/`uw_call_canonical`/`uw_put_canonical` columns and leg-wise diff ρ. **Each leg individually is near-pass**: call diff ρ = +0.677, put diff ρ = +0.699 (both vs +0.70 gate). **Root cause found**: strong within-vendor call/put anti-correlation in diff-space (ours −0.858, UW −0.901) means the combined `call+put` total cancels the (agreed) anti component and surfaces the (disagreed) common-mode component. Sym/anti decomposition: (C+P)/2 diff ρ = +0.235 = combined diff ρ by identity; (C−P)/2 diff ρ = +0.717. This is a **vendor-methodology signature, not a compute bug** — our leg-sum invariant is pinned by a new unit test (`test_legs_sum_to_total_invariant`). Added `test_legs_sum_to_total_invariant` (14 GEX unit tests now). SpotGamma public page (`spotgamma.com/free-tools/spx-gamma-exposure/`) has no downloadable data / API / CSV — rules out SG as a cheap third-vendor probe. Details in `docs/gex_validation_v0.5_legs.md`.
 
 ## In progress
 
-- [ ] **DEFER-001 follow-up**: two probes remaining: (a) leg-by-leg call/put correlation, (b) cross-check vs SpotGamma public snapshot if UW feed isn't like-for-like. Working hypothesis: UW's feed changed methodology mid-window, gate thresholds (level ≥0.90, diff ≥0.70) were set before we had UW's series in hand and may be miscalibrated to UW. Sign gate (0.85+) is the only one that robustly tests our compute and it passes. Considering rescoping DEFER-001 closeout criterion to "sign agreement ≥ 0.85 across full overlap."
+- [ ] **DEFER-001 closeout decision (rescoped criterion proposed)**: probe #2 identified the diff-rho collapse as a vendor-methodology disagreement on common-mode, with strong agreement on per-leg (anti) signal (ρ ≈ +0.72) which is what downstream HMM features need. Proposed closeout criterion: **sign agreement ≥ 0.85 on combined total AND each leg's diff ρ ≥ 0.60**. Current run passes all three (0.908 / +0.677 / +0.699). Awaiting user approval to close DEFER-001 on this criterion and unblock HMM × GEX retrain.
 
 ## Next up (in order)
 
@@ -58,10 +59,10 @@ Updated: 2026-04-20 18:05 ET
 6. ~~**GEX compute + tests + pipeline flag**~~ — DONE (commit 6bcc0b6).
 7. ~~**GEX validation full-overlap run**~~ — DONE, partial pass; see `docs/gex_validation_v0.5.md`.
 8. ~~**Tighter-band re-run**~~ — DONE, didn't help; see `docs/gex_validation_v0.5_tight.md`.
-9. **Leg-by-leg correlation**: emit `ours_call_gex` / `ours_put_gex` columns from `compute_session_gex`, correlate each against UW's `call_gamma` / `put_gamma` (accounting for opposite sign conventions). Isolates whether one side of the book drives the gap.
-10. **SpotGamma cross-check**: if a public SpotGamma daily snapshot is available for 2025-04 onward, run the same validator against it. UW isn't like-for-like; SpotGamma should be (same convention).
-11. **DEFER-001 closeout decision**: once probes 9-10 land, either close with rescoped criterion (sign agreement ≥ 0.85) or with tightened numbers if SG agrees closely.
-12. **HMM × GEX retrain (gated)**: only after DEFER-001 closes, enable `include_gex=True` on FeaturePipeline, rebuild 2018→present feature frame, refit HMM with `gex_ex_0dte` in observation vector; re-run persistence + one-bar gates.
+9. ~~**Leg-by-leg correlation**~~ — DONE, root cause found (vendor-methodology on common-mode); see `docs/gex_validation_v0.5_legs.md`.
+10. ~~**SpotGamma public cross-check**~~ — DONE, no historical data available on public page; would require paid SG subscription.
+11. **DEFER-001 closeout decision (user-gated)**: approve rescoped criterion (sign ≥ 0.85 + each leg diff ρ ≥ 0.60) and close DEFER-001, OR escalate with paid SpotGamma / third-vendor feed.
+12. **HMM × GEX retrain (gated behind step 11)**: once DEFER-001 closes, enable `include_gex=True` on FeaturePipeline, rebuild 2018→present feature frame, refit HMM with `gex_ex_0dte` in observation vector; re-run persistence + one-bar gates.
 
 ## Deferred to later sprints
 

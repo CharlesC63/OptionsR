@@ -159,6 +159,8 @@ def main() -> int:
                     "session": s,
                     "ours_gex_ex_0dte": result.gex_ex_0dte,
                     "ours_gex_total": result.gex_total,
+                    "ours_gex_call": result.gex_call,
+                    "ours_gex_put": result.gex_put,
                     "ours_spot": result.spot,
                     "ours_n_in_scope": result.n_contracts_in_scope,
                 }
@@ -182,8 +184,12 @@ def main() -> int:
     # We publish SpotGamma-canonical dealer GEX: calls negative, puts positive
     # (dealers short calls / long puts, per sub-spec §3.1). Flip UW to our
     # convention before comparing so the gate measures shape agreement, not
-    # sign convention.
-    joined = joined.assign(uw_gex_canonical=-joined["uw_gex"])
+    # sign convention. Apply the same flip per-leg.
+    joined = joined.assign(
+        uw_gex_canonical=-joined["uw_gex"],
+        uw_call_canonical=-joined["uw_call_gamma"],  # UW call +, ours call -
+        uw_put_canonical=-joined["uw_put_gamma"],  # UW put -, ours put +
+    )
     joined.to_csv(csv_path)
     log.info("wrote_csv", path=str(csv_path), rows=len(joined))
 
@@ -196,6 +202,18 @@ def main() -> int:
     diff_rho = _pearson(ours_diff, uw_diff)
     sign_rate = _sign_agreement(ours_level, uw_level)
 
+    # Leg-by-leg correlations (call-only and put-only).
+    call_level_rho = _pearson(joined["ours_gex_call"].values, joined["uw_call_canonical"].values)
+    call_diff_rho = _pearson(
+        np.diff(joined["ours_gex_call"].values),
+        np.diff(joined["uw_call_canonical"].values),
+    )
+    put_level_rho = _pearson(joined["ours_gex_put"].values, joined["uw_put_canonical"].values)
+    put_diff_rho = _pearson(
+        np.diff(joined["ours_gex_put"].values),
+        np.diff(joined["uw_put_canonical"].values),
+    )
+
     summary = {
         "ticker": args.ticker,
         "start": str(args.start),
@@ -206,6 +224,10 @@ def main() -> int:
         "level_rho": level_rho,
         "diff_rho": diff_rho,
         "sign_agreement": sign_rate,
+        "leg_call_level_rho": call_level_rho,
+        "leg_call_diff_rho": call_diff_rho,
+        "leg_put_level_rho": put_level_rho,
+        "leg_put_diff_rho": put_diff_rho,
         "pass_level": level_rho >= 0.90,
         "pass_diff": diff_rho >= 0.70,
         "pass_sign": sign_rate >= 0.85,
@@ -228,6 +250,9 @@ def main() -> int:
     print(
         f"  sign agree  = {sign_rate:.4f}   (gate ≥ 0.85: {'PASS' if summary['pass_sign'] else 'FAIL'})"
     )
+    print("  --- leg-by-leg (diagnostic, no gate) ---")
+    print(f"  call leg:  level rho = {call_level_rho:+.4f}   1st-diff rho = {call_diff_rho:+.4f}")
+    print(f"  put  leg:  level rho = {put_level_rho:+.4f}   1st-diff rho = {put_diff_rho:+.4f}")
 
     # 4. Plot.
     if not args.no_plot:
