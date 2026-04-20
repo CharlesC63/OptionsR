@@ -29,8 +29,13 @@ jobs:
             pyproject.toml
             uv.lock
 
-      - name: Set up Python 3.12
-        run: uv python install 3.12
+      # Pin to 3.12.8. Newer 3.12.x patch releases (e.g. 3.12.13) treat
+      # certain escape-sequence deprecations as hard SyntaxError during
+      # module import, and pomegranate 1.1.2 has a docstring bug that
+      # trips that check. 3.12.8 is the version we develop and test
+      # against locally; keep CI matched.
+      - name: Set up Python 3.12.8
+        run: uv python install 3.12.8
 
       # Sync dev + hmm extras. The hmm extra pulls torch (CPU wheel) and
       # pomegranate — needed for the §4 HMM regime model tests. We use the
