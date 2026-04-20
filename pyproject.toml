@@ -115,4 +115,11 @@ filterwarnings = [
     "error",
     "ignore::DeprecationWarning:pandas.*",
     "ignore::FutureWarning:pandas.*",
+    # pomegranate 1.1.x has raw-string bugs in a few docstrings (e.g.
+    # FactorGraph) that raise SyntaxWarning on Python 3.12. Upstream
+    # issue, not ours to fix; ignore so collection doesn't abort.
+    "ignore::SyntaxWarning:pomegranate.*",
+    # Pomegranate imports also trigger a handful of FutureWarnings from
+    # its numba/numpy integration paths. These are cosmetic and noisy.
+    "ignore::FutureWarning:pomegranate.*",
 ]
