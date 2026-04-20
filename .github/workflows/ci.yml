@@ -56,13 +56,21 @@ jobs:
         run: uv run mypy src
 
       # Unit tests: indicators, baseline classifier, pipeline internals.
+      # PYTHONWARNINGS suppresses SyntaxWarnings from transitive deps
+      # (pomegranate → apricot non-raw docstrings) so import-time compile
+      # doesn't escalate to SyntaxError under our strict pytest
+      # filterwarnings policy.
       - name: Unit tests
+        env:
+          PYTHONWARNINGS: "ignore::SyntaxWarning"
         run: uv run pytest tests/unit -v --tb=short
 
       # Gate 2 (one-bar delay) is the first enforced lookahead gate.
       # Runs on every push and every PR. Never allowed to be skipped
       # — if the harness breaks, CI fails. Per spec §7.2.
       - name: Lookahead gates
+        env:
+          PYTHONWARNINGS: "ignore::SyntaxWarning"
         run: uv run pytest tests/lookahead_gates -v --tb=short
 
       # Integration tests require live API keys (Polygon, UW). They run

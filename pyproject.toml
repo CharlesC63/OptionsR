@@ -115,11 +115,18 @@ filterwarnings = [
     "error",
     "ignore::DeprecationWarning:pandas.*",
     "ignore::FutureWarning:pandas.*",
-    # pomegranate 1.1.x has raw-string bugs in a few docstrings (e.g.
-    # FactorGraph) that raise SyntaxWarning on Python 3.12. Upstream
-    # issue, not ours to fix; ignore so collection doesn't abort.
+    # pomegranate 1.1.x and its transitive dep apricot 0.6.x have
+    # non-raw docstrings (e.g. "\sum_...") that raise SyntaxWarning on
+    # Python 3.12 during compile. Our "error" policy promotes that to
+    # SyntaxError and aborts test collection. Upstream issue, not ours
+    # to fix; ignore at module level so collection succeeds.
     "ignore::SyntaxWarning:pomegranate.*",
+    "ignore::SyntaxWarning:apricot.*",
+    # A catch-all for the import-time compile step in py_compile, which
+    # reports warnings against the compile caller (not the target mod).
+    "ignore:invalid escape sequence:SyntaxWarning",
     # Pomegranate imports also trigger a handful of FutureWarnings from
     # its numba/numpy integration paths. These are cosmetic and noisy.
     "ignore::FutureWarning:pomegranate.*",
+    "ignore::FutureWarning:apricot.*",
 ]
