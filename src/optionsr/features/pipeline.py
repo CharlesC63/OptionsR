@@ -31,6 +31,7 @@ from pathlib import Path
 import pandas as pd
 
 from optionsr.data.polygon import PolygonClient
+from optionsr.features.gex import GEXPipelineConfig, build_gex_series
 from optionsr.features.indicators import adx, rsi, sma
 from optionsr.features.tuple_axes import TupleAxesPipeline, TupleAxesSpec
 from optionsr.utils.calendar import sessions_between
@@ -55,6 +56,11 @@ class FeatureFrameSpec:
     sma_period: int = 200
     # Tuple-axes toggle. Off by default so §5.4 baseline-only runs stay cheap.
     include_tuple_axes: bool = False
+    # In-house dealer GEX toggle (Theta Terminal required). Off by default —
+    # requires the local Theta Terminal to be running, and the validation gate
+    # from the sub-spec to have passed. See docs/GEX_SubSpec_v0.5.md.
+    include_gex: bool = False
+    gex_underlying: str = "SPX"
 
 
 class FeaturePipeline:
@@ -153,6 +159,31 @@ class FeaturePipeline:
         self._tuple_axes_pipeline = TupleAxesPipeline(polygon=self._polygon, spec=ta_spec)
         return self._tuple_axes_pipeline.build()
 
+    def _build_gex(self) -> pd.DataFrame:
+        """Fetch session-indexed dealer GEX for [spec.start, spec.end] from Theta.
+
+        Returns a frame indexed by session (pd.DatetimeIndex) with columns
+        ``gex_ex_0dte``, ``gex_total``, ``gex_call``, ``gex_put``. Theta
+        Standard covers 2018-01-02 onwards, so sessions before that return
+        NaN in the joined frame (left-join preserves all baseline rows).
+        """
+        # Lazy import so unit tests for the baseline pipeline don't need
+        # httpx/respx simply to import this module.
+        from optionsr.data.theta import ThetaClient  # local import: no cycle
+
+        sessions = sessions_between(self.spec.start, self.spec.end)
+        cfg = GEXPipelineConfig(underlying=self.spec.gex_underlying)  # type: ignore[arg-type]
+        with ThetaClient() as theta:
+            raw = build_gex_series(theta, sessions, cfg)
+        if raw.empty:
+            return pd.DataFrame(columns=["gex_ex_0dte", "gex_total", "gex_call", "gex_put"])
+        out = raw.copy()
+        out.index = pd.DatetimeIndex(
+            [pd.Timestamp(d) for d in out["session_date"]],
+            name="session",
+        )
+        return out[["gex_ex_0dte", "gex_total", "gex_call", "gex_put"]]
+
     def build(self) -> pd.DataFrame:
         """Build the full feature frame for [spec.start, spec.end]."""
         baseline = self._build_baseline_features()
@@ -166,6 +197,12 @@ class FeaturePipeline:
             tuple_cols = [c for c in tuple_axes.columns if c != "available_at"]
             frame = baseline.join(tuple_axes[tuple_cols], how="left")
 
+        if self.spec.include_gex:
+            gex_frame = self._build_gex()
+            # Left-join on session index; pre-2018 rows get NaN. available_at
+            # carries through from baseline — GEX is EOD and identical.
+            frame = frame.join(gex_frame, how="left")
+
         # Point-in-time assertion — the one invariant that gates everything.
         _assert_point_in_time(frame)
 
@@ -174,6 +211,7 @@ class FeaturePipeline:
             rows=len(frame),
             cols=len(frame.columns),
             include_tuple_axes=self.spec.include_tuple_axes,
+            include_gex=self.spec.include_gex,
             start=str(frame.index.min().date()) if len(frame) else None,
             end=str(frame.index.max().date()) if len(frame) else None,
         )
