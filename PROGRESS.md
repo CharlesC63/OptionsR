@@ -1,6 +1,6 @@
 # PROGRESS — OptionsR
 
-Updated: 2026-04-20 15:17 ET
+Updated: 2026-04-20 17:22 ET
 
 ## Current sprint
 
@@ -41,9 +41,11 @@ Updated: 2026-04-20 15:17 ET
 - [x] **Track C — HMM sprint landed 2026-04-20** (commit d7aeb0a): 3-state Gaussian HMM per spec §4 via pomegranate DenseHMM; `FittedHMM` serializable; filtered vs smoothed posteriors with `label_type` stamping and smoothed-gate; Hungarian state alignment for refit invariance; CLI `fit`/`infer`. 27 new tests (17 unit + Gate 6 persistence + Gate 1 filtered-only + Gate 2 extension), 86 total. CI green after pinning Python 3.12.8 + CPU torch index + SyntaxWarning suppression.
 - [x] **Track D — In-house dealer GEX landed 2026-04-20** (commit 6bcc0b6): Theta Terminal v3 REST client (`optionsr.data.theta`) with tenacity retries + typed exceptions; `compute_dealer_gex` (`optionsr.features.gex`) using SpotGamma-canonical convention (calls −1, puts +1), ±15% strike band, DTE ≤ 90, emits both `gex_total` and `gex_ex_0dte`. `FeaturePipeline` gets `include_gex` flag (lazy ThetaClient import). 33 new tests (13 unit GEX + 14 theta-client respx mocks + 4 lookahead + 2 live integration); real-payload regression reproduces prototype ≈$1.79T SPX total on 2025-04-01 with top walls {5000, 5500, 5400, 5700, 5600}. Validation script `scripts/validate_gex_vs_uw.py` runs §3.5 acceptance gate (level ρ ≥ 0.90 / diff ρ ≥ 0.70 / sign agreement ≥ 0.85). 119 tests / 5 skipped, ruff + mypy clean, CI green on 6bcc0b6.
 
+- [x] **GEX validation vs UW run 2026-04-20** (250 sessions, 2025-04-21 → 2026-04-17): **partial pass** — sign agreement 0.908 PASS, level ρ +0.808 FAIL (gate ≥0.90), 1st-diff ρ +0.235 FAIL (gate ≥0.70). Results: `docs/gex_validation_v0.5.md`. Sign gate passing means both series agree on regime direction 91% of the time, which is the gate that matters most for HMM regime use; level and diff gates fail likely because UW uses tighter strike band and/or different Greeks recipe. **DEFER-001 remains OPEN pending follow-up.**
+
 ## In progress
 
-- [ ] Run `scripts/validate_gex_vs_uw.py` against full UW GEX overlap window (2025-04 → 2026-04) and record level/diff ρ + sign agreement; gate ρ ≥ 0.90.
+- [ ] **DEFER-001 follow-up**: diagnose why 1st-diff ρ is +0.24. Three probes planned: (a) re-run with ±5% strike band + DTE≤45, (b) correlate call-GEX and put-GEX legs separately against UW, (c) compare against SpotGamma public snapshot if UW gex field isn't a like-for-like.
 
 ## Next up (in order)
 
@@ -53,8 +55,10 @@ Updated: 2026-04-20 15:17 ET
 4. ~~**Theta Terminal live check**~~ — DONE; Terminal v3 running on 25503 with STANDARD tier.
 5. ~~**HMM sprint**~~ — DONE (commit d7aeb0a).
 6. ~~**GEX compute + tests + pipeline flag**~~ — DONE (commit 6bcc0b6).
-7. **GEX validation gate**: run `validate_gex_vs_uw.py` end-to-end on 2025-04 → 2026-04 UW overlap; resolve DEFER-001 if all three rho/agreement gates pass.
-8. **HMM × GEX retrain**: enable `include_gex=True` on FeaturePipeline, rebuild 2018→present feature frame, refit HMM with `gex_ex_0dte` in observation vector; re-run persistence + one-bar gates.
+7. ~~**GEX validation full-overlap run**~~ — DONE, partial pass; see `docs/gex_validation_v0.5.md`.
+8. **Tighter-band re-run**: re-run validator with `GEXPipelineConfig(strike_band_pct=0.05, max_dte_days=45)` to test whether strike / DTE are the diff-ρ driver. Do NOT change production default until results land.
+9. **Leg-by-leg correlation**: split ours into call-only and put-only series, correlate each against UW's `call_gamma` / `put_gamma`. Isolates whether one side of the book drives the gap.
+10. **HMM × GEX retrain (gated)**: only after DEFER-001 closes to partial-OK status (sign gate + either level ρ ≥ 0.85 or diff ρ ≥ 0.50), enable `include_gex=True` on FeaturePipeline, rebuild 2018→present feature frame, refit HMM with `gex_ex_0dte` in observation vector; re-run persistence + one-bar gates.
 
 ## Deferred to later sprints
 

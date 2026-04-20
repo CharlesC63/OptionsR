@@ -147,11 +147,17 @@ def main() -> int:
     if joined.empty:
         print("ERROR: no overlapping sessions after join")
         return 2
+    # UW publishes raw gamma exposure: calls positive, puts negative.
+    # We publish SpotGamma-canonical dealer GEX: calls negative, puts positive
+    # (dealers short calls / long puts, per sub-spec §3.1). Flip UW to our
+    # convention before comparing so the gate measures shape agreement, not
+    # sign convention.
+    joined = joined.assign(uw_gex_canonical=-joined["uw_gex"])
     joined.to_csv(CSV_PATH)
     log.info("wrote_csv", path=str(CSV_PATH), rows=len(joined))
 
     ours_level = joined["ours_gex_ex_0dte"].values
-    uw_level = joined["uw_gex"].values
+    uw_level = joined["uw_gex_canonical"].values
     ours_diff = np.diff(ours_level)
     uw_diff = np.diff(uw_level)
 
@@ -176,6 +182,7 @@ def main() -> int:
     JSON_PATH.write_text(json.dumps(summary, indent=2, default=str))
 
     print("\n=== GEX validation vs UW ===")
+    print("  (UW gex flipped to SpotGamma dealer convention per sub-spec §3.1)")
     print(f"  ticker      = {args.ticker}")
     print(f"  window      = {args.start} → {args.end}")
     print(f"  sessions    = {summary['n_sessions']}")
@@ -199,7 +206,7 @@ def main() -> int:
 
             fig, ax = plt.subplots(1, 2, figsize=(12, 5))
             ax[0].scatter(uw_level, ours_level, s=12, alpha=0.6)
-            ax[0].set_xlabel("UW GEX (shares)")
+            ax[0].set_xlabel("UW GEX (shares, sign-flipped to SG convention)")
             ax[0].set_ylabel("Ours GEX ($, ex-0DTE)")
             ax[0].set_title(f"Levels  rho = {level_rho:.3f}")
             ax[0].grid(alpha=0.3)
