@@ -39,9 +39,6 @@ log = get_logger(__name__)
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 OUT_DIR = REPO_ROOT / "data" / "optionsr" / "gex"
-CSV_PATH = OUT_DIR / "validation_v0.5.csv"
-PNG_PATH = OUT_DIR / "validation_v0.5.png"
-JSON_PATH = OUT_DIR / "validation_v0.5.json"
 
 DEFAULT_START = date(2025, 4, 21)
 
@@ -94,7 +91,30 @@ def main() -> int:
         default=None,
         help="Cap number of Theta compute sessions (for quick smoke tests)",
     )
+    parser.add_argument(
+        "--strike-band-pct",
+        type=float,
+        default=None,
+        help="Override GEXPipelineConfig.strike_band_pct (default 0.15)",
+    )
+    parser.add_argument(
+        "--max-dte-days",
+        type=int,
+        default=None,
+        help="Override GEXPipelineConfig.max_dte_days (default 90)",
+    )
+    parser.add_argument(
+        "--tag",
+        default="",
+        help="Optional suffix for output filenames, e.g. 'tight' -> validation_v0.5_tight.csv",
+    )
     args = parser.parse_args()
+
+    # Resolve output paths (support --tag suffix).
+    suffix = f"_{args.tag}" if args.tag else ""
+    csv_path = OUT_DIR / f"validation_v0.5{suffix}.csv"
+    png_path = OUT_DIR / f"validation_v0.5{suffix}.png"
+    json_path = OUT_DIR / f"validation_v0.5{suffix}.json"
 
     OUT_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -114,9 +134,20 @@ def main() -> int:
     log.info("uw_sessions", n=len(uw_sessions))
 
     # 2. Compute ours, one session at a time.
+    cfg_kwargs: dict = {"underlying": args.ticker}
+    if args.strike_band_pct is not None:
+        cfg_kwargs["strike_band_pct"] = args.strike_band_pct
+    if args.max_dte_days is not None:
+        cfg_kwargs["max_dte_days"] = args.max_dte_days
     rows = []
     with ThetaClient() as theta:
-        cfg = GEXPipelineConfig(underlying=args.ticker)
+        cfg = GEXPipelineConfig(**cfg_kwargs)
+        log.info(
+            "gex_config",
+            strike_band_pct=cfg.strike_band_pct,
+            max_dte_days=cfg.max_dte_days,
+            include_zdte=cfg.include_zdte,
+        )
         for s in uw_sessions:
             try:
                 result = compute_session_gex(theta, s, cfg)
@@ -153,8 +184,8 @@ def main() -> int:
     # convention before comparing so the gate measures shape agreement, not
     # sign convention.
     joined = joined.assign(uw_gex_canonical=-joined["uw_gex"])
-    joined.to_csv(CSV_PATH)
-    log.info("wrote_csv", path=str(CSV_PATH), rows=len(joined))
+    joined.to_csv(csv_path)
+    log.info("wrote_csv", path=str(csv_path), rows=len(joined))
 
     ours_level = joined["ours_gex_ex_0dte"].values
     uw_level = joined["uw_gex_canonical"].values
@@ -170,6 +201,8 @@ def main() -> int:
         "start": str(args.start),
         "end": str(args.end),
         "n_sessions": len(joined),
+        "strike_band_pct": cfg.strike_band_pct,
+        "max_dte_days": cfg.max_dte_days,
         "level_rho": level_rho,
         "diff_rho": diff_rho,
         "sign_agreement": sign_rate,
@@ -179,7 +212,7 @@ def main() -> int:
     }
     summary["pass_all"] = all((summary["pass_level"], summary["pass_diff"], summary["pass_sign"]))
 
-    JSON_PATH.write_text(json.dumps(summary, indent=2, default=str))
+    json_path.write_text(json.dumps(summary, indent=2, default=str))
 
     print("\n=== GEX validation vs UW ===")
     print("  (UW gex flipped to SpotGamma dealer convention per sub-spec §3.1)")
@@ -223,9 +256,9 @@ def main() -> int:
                 f"{args.ticker}  {args.start} → {args.end}  n={summary['n_sessions']} sessions"
             )
             fig.tight_layout()
-            fig.savefig(PNG_PATH, dpi=120)
+            fig.savefig(png_path, dpi=120)
             plt.close(fig)
-            log.info("wrote_plot", path=str(PNG_PATH))
+            log.info("wrote_plot", path=str(png_path))
         except Exception as exc:
             log.warning("plot_skipped", error=str(exc))
 
