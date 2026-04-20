@@ -66,6 +66,28 @@ def rsi(close: pd.Series, period: int = 14) -> pd.Series:
     return rsi_val
 
 
+def realized_vol(
+    close: pd.Series,
+    period: int,
+    trading_days_per_year: int = 252,
+) -> pd.Series:
+    """Annualized realized volatility from close-to-close log returns.
+
+    rv_t = sqrt( var(log(close_t / close_{t-1}), over last `period` bars) * 252 )
+
+    - Uses log returns, sample variance (ddof=1).
+    - Returned in volatility units (e.g. 0.15 = 15% annualized), NOT VIX-scale
+      percent. Multiply by 100 for direct comparison with VIX.
+    - NaN until `period` returns are available (i.e. period+1 price bars).
+    - No lookahead: each row uses only prices at or before its own timestamp.
+    """
+    if period < 2:
+        raise ValueError(f"period must be >= 2, got {period}")
+    log_ret = np.log(close / close.shift(1))
+    var = log_ret.rolling(window=period, min_periods=period).var(ddof=1)
+    return np.sqrt(var * trading_days_per_year)
+
+
 def _true_range(high: pd.Series, low: pd.Series, close: pd.Series) -> pd.Series:
     """True Range = max(H-L, |H-prev_close|, |L-prev_close|)."""
     prev_close = close.shift(1)

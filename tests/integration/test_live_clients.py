@@ -75,6 +75,64 @@ def test_uw_greek_exposure_history_shape() -> None:
     assert not missing, f"UW schema drift: missing fields {missing} in {first.keys()}"
 
 
+@pytest.mark.skipif(not HAS_POLYGON, reason="POLYGON_API_KEY not set")
+def test_polygon_tuple_axes_tickers_live() -> None:
+    """All tuple-axes proxy tickers (VIXY, VIXM, SPY) return live data.
+
+    Pins the assumption that our Polygon Stocks tier has access to the three
+    equity proxies we use as VIX-level and term-structure stand-ins (ISSUE
+    arising from indices tier 403s on I:VIX / I:VIX9D / I:VVIX). Also pins
+    the VIXM vs VXZ decision (VXZ has a 3-month gap in Jan-May 2019 due to
+    ETN maturity; VIXM is continuous).
+    """
+    from optionsr.data.polygon import PolygonClient
+
+    end = date.today() - timedelta(days=5)
+    start = end - timedelta(days=14)
+    with PolygonClient() as c:
+        for ticker in ("SPY", "VIXY", "VIXM"):
+            df = c.aggregates_daily_df(ticker, start=start, end=end)
+            assert not df.empty, (
+                f"Polygon returned no {ticker} bars for a recent 2-week window; "
+                "tuple-axes pipeline will be broken"
+            )
+            assert "close" in df.columns
+            assert (df["close"] > 0).all()
+
+
+@pytest.mark.skipif(not HAS_POLYGON, reason="POLYGON_API_KEY not set")
+def test_tuple_axes_pipeline_live_smoke() -> None:
+    """End-to-end: TupleAxesPipeline builds cleanly for a small recent window."""
+    from optionsr.features.tuple_axes import TupleAxesPipeline, TupleAxesSpec
+
+    end = date.today() - timedelta(days=5)
+    start = end - timedelta(days=30)
+    spec = TupleAxesSpec(start=start, end=end)
+    with TupleAxesPipeline(spec=spec) as ta:
+        frame = ta.build()
+
+    assert len(frame) > 0, "empty tuple-axes frame on recent window"
+    for col in (
+        "vix_proxy_close",
+        "vix_term_ratio",
+        "spy_rv_9d",
+        "spy_rv_20d",
+        "hv_iv_premium_proxy",
+        "available_at",
+    ):
+        assert col in frame.columns, f"missing tuple-axes column {col}"
+    # Realized vol is non-negative wherever non-NaN.
+    for col in ("spy_rv_9d", "spy_rv_20d"):
+        vals = frame[col].dropna()
+        if len(vals):
+            assert (vals >= 0).all(), f"{col} has negative values"
+    # vix_term_ratio stays positive; tends < 1 in normal contango but can
+    # exceed 1 during stress — bound only loosely.
+    ratio = frame["vix_term_ratio"].dropna()
+    assert (ratio > 0).all()
+    assert (ratio < 5).all(), f"implausible term ratio values: {ratio.max()}"
+
+
 @pytest.mark.skipif(not HAS_UW, reason="UW_API_KEY not set")
 def test_uw_gex_daily_df_recent_window() -> None:
     """gex_daily_df returns a non-empty frame for a recent 2-week window."""

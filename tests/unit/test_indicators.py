@@ -18,7 +18,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from optionsr.features.indicators import adx, ema, rsi, sma
+from optionsr.features.indicators import adx, ema, realized_vol, rsi, sma
 
 
 @pytest.fixture
@@ -154,13 +154,52 @@ def test_indicators_no_lookahead(idx: pd.DatetimeIndex) -> None:
     full_sma = sma(close, 20)
     full_rsi = rsi(close, 14)
     full_adx = adx(high, low, close, 14)
+    full_rv = realized_vol(close, 20)
 
     # Truncate to bar 40 and recompute. Values at indices 0..40 must match.
     k = 40
     t_sma = sma(close.iloc[: k + 1], 20)
     t_rsi = rsi(close.iloc[: k + 1], 14)
     t_adx = adx(high.iloc[: k + 1], low.iloc[: k + 1], close.iloc[: k + 1], 14)
+    t_rv = realized_vol(close.iloc[: k + 1], 20)
 
     pd.testing.assert_series_equal(full_sma.iloc[: k + 1], t_sma, check_names=False)
     pd.testing.assert_series_equal(full_rsi.iloc[: k + 1], t_rsi, check_names=False)
     pd.testing.assert_series_equal(full_adx.iloc[: k + 1], t_adx, check_names=False)
+    pd.testing.assert_series_equal(full_rv.iloc[: k + 1], t_rv, check_names=False)
+
+
+def test_realized_vol_warmup(idx: pd.DatetimeIndex) -> None:
+    """RV(period) requires `period` returns → `period` price bars of NaN."""
+    s = pd.Series(np.linspace(100, 110, 60), index=idx)
+    out = realized_vol(s, period=20)
+    # First bar: diff is NaN. Rolling var with min_periods=20 → first 20 NaN.
+    assert out.iloc[:20].isna().all()
+    assert not np.isnan(out.iloc[20])
+
+
+def test_realized_vol_constant_series_is_zero(idx: pd.DatetimeIndex) -> None:
+    s = pd.Series([100.0] * 60, index=idx)
+    out = realized_vol(s, period=20).dropna()
+    assert (out == 0.0).all()
+
+
+def test_realized_vol_matches_manual() -> None:
+    """Pin the formula against a hand-computed sample."""
+    # Synthetic: alternating +1% and -1% log-return rounds.
+    # log-returns vary → sample variance is stable.
+    idx = pd.date_range("2024-01-02", periods=11, freq="B")
+    # Build a price path with known log returns.
+    log_returns = np.array([0.01, -0.01, 0.01, -0.01, 0.01, -0.01, 0.01, -0.01, 0.01, -0.01])
+    prices = np.concatenate([[100.0], 100.0 * np.exp(np.cumsum(log_returns))])
+    s = pd.Series(prices, index=idx)
+    out = realized_vol(s, period=10)
+    # Expected: sqrt( var(log_returns, ddof=1) * 252 )
+    expected = np.sqrt(np.var(log_returns, ddof=1) * 252)
+    assert out.iloc[-1] == pytest.approx(expected, rel=1e-12)
+
+
+def test_realized_vol_invalid_period(idx: pd.DatetimeIndex) -> None:
+    s = pd.Series(np.arange(60.0), index=idx)
+    with pytest.raises(ValueError):
+        realized_vol(s, period=1)

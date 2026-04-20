@@ -37,6 +37,7 @@ MODULES = [
     "optionsr.features",
     "optionsr.features.indicators",
     "optionsr.features.pipeline",
+    "optionsr.features.tuple_axes",
     "optionsr.regime",
     "optionsr.regime.baseline",
     "optionsr.utils",

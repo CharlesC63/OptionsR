@@ -32,6 +32,7 @@ import pandas as pd
 
 from optionsr.data.polygon import PolygonClient
 from optionsr.features.indicators import adx, rsi, sma
+from optionsr.features.tuple_axes import TupleAxesPipeline, TupleAxesSpec
 from optionsr.utils.calendar import sessions_between
 from optionsr.utils.logging import get_logger
 
@@ -40,7 +41,11 @@ log = get_logger(__name__)
 
 @dataclass(frozen=True)
 class FeatureFrameSpec:
-    """What to build. v0 covers baseline-only features for §5.4."""
+    """What to build.
+
+    v0 (baseline, §5.4): SPY OHLC + SMA(200) + ADX(14) + RSI(2).
+    v0.5 (tuple axes, §5.3 proxy): VIXY / VXZ ratio + realized vol + HV/IV.
+    """
 
     start: date
     end: date
@@ -48,6 +53,8 @@ class FeatureFrameSpec:
     adx_period: int = 14
     rsi_period: int = 2
     sma_period: int = 200
+    # Tuple-axes toggle. Off by default so §5.4 baseline-only runs stay cheap.
+    include_tuple_axes: bool = False
 
 
 class FeaturePipeline:
@@ -68,8 +75,12 @@ class FeaturePipeline:
         self._polygon_external = polygon is not None
         self._polygon = polygon or PolygonClient()
         self.spec = spec or FeatureFrameSpec(start=date(2014, 1, 1), end=date(2024, 12, 31))
+        self._tuple_axes_pipeline: TupleAxesPipeline | None = None
 
     def close(self) -> None:
+        if self._tuple_axes_pipeline is not None:
+            # Shares our polygon client, so skip double-close.
+            self._tuple_axes_pipeline = None
         if not self._polygon_external:
             self._polygon.close()
 
@@ -131,11 +142,29 @@ class FeaturePipeline:
 
     # -------- Public API --------
 
+    def _build_tuple_axes(self) -> pd.DataFrame:
+        """Delegate to TupleAxesPipeline, sharing our Polygon client."""
+        ta_spec = TupleAxesSpec(
+            start=self.spec.start,
+            end=self.spec.end,
+            spy_ticker=self.spec.ticker_spy,
+        )
+        # Share the polygon client to avoid opening a second connection.
+        self._tuple_axes_pipeline = TupleAxesPipeline(polygon=self._polygon, spec=ta_spec)
+        return self._tuple_axes_pipeline.build()
+
     def build(self) -> pd.DataFrame:
         """Build the full feature frame for [spec.start, spec.end]."""
         baseline = self._build_baseline_features()
-        # In later sprints: merge HMM features here via session index.
         frame = baseline
+
+        if self.spec.include_tuple_axes:
+            tuple_axes = self._build_tuple_axes()
+            # Left-merge on session index. Keep baseline's available_at as
+            # the source of truth (tuple-axes uses SPY close too, so they agree
+            # by construction — we assert this in tests).
+            tuple_cols = [c for c in tuple_axes.columns if c != "available_at"]
+            frame = baseline.join(tuple_axes[tuple_cols], how="left")
 
         # Point-in-time assertion — the one invariant that gates everything.
         _assert_point_in_time(frame)
@@ -143,6 +172,8 @@ class FeaturePipeline:
         log.info(
             "feature_frame_built",
             rows=len(frame),
+            cols=len(frame.columns),
+            include_tuple_axes=self.spec.include_tuple_axes,
             start=str(frame.index.min().date()) if len(frame) else None,
             end=str(frame.index.max().date()) if len(frame) else None,
         )

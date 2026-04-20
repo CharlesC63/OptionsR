@@ -110,15 +110,28 @@ class PolygonClient:
         ticker: str,
         start: date,
         end: date,
+        *,
+        adjusted: bool = True,
     ) -> list[DailyBar]:
         """Daily OHLC aggregates for a ticker.
 
         Ticker conventions:
           - Stocks/ETFs: "SPY", "AAPL"
           - Indices: "I:SPX", "I:VIX", "I:VIX9D", "I:VVIX"
+
+        `adjusted=True` (default) returns split-and-dividend-adjusted prices.
+        Set to False when the raw un-adjusted level matters, for example when
+        computing cross-ticker ratios (e.g. VIXY / VIXM) where independent
+        reverse-splits would distort the relationship if both sides were
+        adjusted by their own split factors.
         """
         path = f"/v2/aggs/ticker/{ticker}/range/1/day/{start.isoformat()}/{end.isoformat()}"
-        data = self._get(path, params={"adjusted": "true", "sort": "asc", "limit": 50000})
+        params = {
+            "adjusted": "true" if adjusted else "false",
+            "sort": "asc",
+            "limit": 50000,
+        }
+        data = self._get(path, params=params)
         results = data.get("results") or []
         bars: list[DailyBar] = []
         for r in results:
@@ -152,9 +165,11 @@ class PolygonClient:
         ticker: str,
         start: date,
         end: date,
+        *,
+        adjusted: bool = True,
     ) -> pd.DataFrame:
         """Same as aggregates_daily but as a DataFrame indexed by session."""
-        bars = self.aggregates_daily(ticker, start, end)
+        bars = self.aggregates_daily(ticker, start, end, adjusted=adjusted)
         df = pd.DataFrame(bar.to_row() for bar in bars)
         if df.empty:
             return df
