@@ -46,9 +46,7 @@ def _assert_filtered_only(post: pd.DataFrame) -> None:
     """Backtest-side invariant: posterior frames entering a performance
     calculation must be filtered. Raises ``AssertionError`` otherwise."""
     labels = post["label_type"].unique()
-    assert set(labels) == {"filtered"}, (
-        f"non-filtered posterior reached the backtest: {labels}"
-    )
+    assert set(labels) == {"filtered"}, f"non-filtered posterior reached the backtest: {labels}"
 
 
 def _posterior_accuracy(post: pd.DataFrame, true_state_labels: pd.Series) -> float:
@@ -64,9 +62,7 @@ def _posterior_accuracy(post: pd.DataFrame, true_state_labels: pd.Series) -> flo
 # -------------------------------------------------------------------- fixtures
 
 
-def _regime_switching_data(
-    n: int = 1500, seed: int = 7
-) -> tuple[pd.DataFrame, pd.Series]:
+def _regime_switching_data(n: int = 1500, seed: int = 7) -> tuple[pd.DataFrame, pd.Series]:
     """3-regime Markov-chain data plus the generative true-state labels.
 
     Emission variances are deliberately wide so there is genuine
@@ -87,9 +83,7 @@ def _regime_switching_data(
     idx = pd.date_range("2014-01-02", periods=n, freq="B")
     obs = pd.DataFrame({"log_ret": ret, "rv_20d_log": rv}, index=idx)
     # mus_logvol is ascending → state k → SEMANTIC_LABELS[k]
-    truth = pd.Series(
-        [SEMANTIC_LABELS[s] for s in states], index=idx, name="true_state"
-    )
+    truth = pd.Series([SEMANTIC_LABELS[s] for s in states], index=idx, name="true_state")
     return obs, truth
 
 
@@ -111,9 +105,7 @@ def fitted(obs: pd.DataFrame) -> FittedHMM:
 # -------------------------------------------------------------------- tests
 
 
-def test_label_type_is_stamped_on_every_row(
-    obs: pd.DataFrame, fitted: FittedHMM
-) -> None:
+def test_label_type_is_stamped_on_every_row(obs: pd.DataFrame, fitted: FittedHMM) -> None:
     rh = RegimeHMM(HMMSpec(seed=42))
     f = rh.filtered_posterior(obs, fitted)
     s = rh.smoothed_posterior(obs, fitted)
@@ -121,9 +113,7 @@ def test_label_type_is_stamped_on_every_row(
     assert (s["label_type"] == "smoothed").all()
 
 
-def test_filtered_only_helper_blocks_smoothed(
-    obs: pd.DataFrame, fitted: FittedHMM
-) -> None:
+def test_filtered_only_helper_blocks_smoothed(obs: pd.DataFrame, fitted: FittedHMM) -> None:
     """The contract helper must reject a smoothed frame and accept a
     filtered one — this is the downstream signal builder's tripwire."""
     rh = RegimeHMM(HMMSpec(seed=42))
@@ -132,9 +122,7 @@ def test_filtered_only_helper_blocks_smoothed(
         _assert_filtered_only(rh.smoothed_posterior(obs, fitted))
 
 
-def test_filtered_only_helper_blocks_mixed_frame(
-    obs: pd.DataFrame, fitted: FittedHMM
-) -> None:
+def test_filtered_only_helper_blocks_mixed_frame(obs: pd.DataFrame, fitted: FittedHMM) -> None:
     """If someone concatenates filtered and smoothed rows, the helper
     must still raise — we don't want partial leakage."""
     rh = RegimeHMM(HMMSpec(seed=42))
