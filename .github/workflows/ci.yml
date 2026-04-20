@@ -32,8 +32,14 @@ jobs:
       - name: Set up Python 3.12
         run: uv python install 3.12
 
-      - name: Sync dependencies (dev extras)
-        run: uv sync --extra dev
+      # Sync dev + hmm extras. The hmm extra pulls torch (CPU wheel) and
+      # pomegranate — needed for the §4 HMM regime model tests. We use the
+      # PyTorch CPU-only index to skip ~3GB of CUDA wheels we don't need.
+      - name: Sync dependencies (dev + hmm extras, CPU torch)
+        env:
+          UV_EXTRA_INDEX_URL: https://download.pytorch.org/whl/cpu
+          UV_INDEX_STRATEGY: unsafe-best-match
+        run: uv sync --extra dev --extra hmm
 
       - name: Ruff format check
         run: uv run ruff format --check .
