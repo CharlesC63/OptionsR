@@ -1,0 +1,191 @@
+"""Feature pipeline — session-close feature frames, point-in-time safe.
+
+Contract:
+  - Every row represents a single NYSE session.
+  - Every column has a definition that uses only data available at or before
+    the session close.
+  - `available_at` column is the UTC timestamp when that row's features became
+    usable for any decision. For session T, this is the regular or early close
+    time of session T (~21:00 UTC on regular sessions, ~18:00 UTC on early
+    closes).
+  - No forward fills. No imputation. Missing data surfaces as NaN and must be
+    handled by the caller.
+
+For the baseline ZNTH classifier (§5.4), we need:
+  - SPY close
+  - SPY SMA(200)
+  - ADX(14) on SPY daily
+  - RSI(2) on SPY daily
+
+For the HMM and tuple axes (later sprints) we'll extend this frame with
+SPX/VIX/VIX9D/VVIX/VIX-futures/GEX features — same contract, same availability
+discipline.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import date
+from pathlib import Path
+
+import pandas as pd
+
+from optionsr.data.polygon import PolygonClient
+from optionsr.features.indicators import adx, rsi, sma
+from optionsr.utils.calendar import sessions_between
+from optionsr.utils.logging import get_logger
+
+log = get_logger(__name__)
+
+
+@dataclass(frozen=True)
+class FeatureFrameSpec:
+    """What to build. v0 covers baseline-only features for §5.4."""
+
+    start: date
+    end: date
+    ticker_spy: str = "SPY"  # baseline classifier anchor
+    adx_period: int = 14
+    rsi_period: int = 2
+    sma_period: int = 200
+
+
+class FeaturePipeline:
+    """Builds a session-indexed feature DataFrame for the baseline classifier.
+
+    HMM-specific features (SPX, VIX, VIX9D, VIX futures, VVIX, GEX) will be
+    added as additional `_build_*` methods in later sprints, each returning a
+    frame with the same `session` index and an `available_at` column. The
+    public `build()` left-joins them in a single pass, asserting that every
+    feature's `available_at` ≤ the session-close timestamp.
+    """
+
+    def __init__(
+        self,
+        polygon: PolygonClient | None = None,
+        spec: FeatureFrameSpec | None = None,
+    ) -> None:
+        self._polygon_external = polygon is not None
+        self._polygon = polygon or PolygonClient()
+        self.spec = spec or FeatureFrameSpec(start=date(2014, 1, 1), end=date(2024, 12, 31))
+
+    def close(self) -> None:
+        if not self._polygon_external:
+            self._polygon.close()
+
+    def __enter__(self) -> FeaturePipeline:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+    # -------- Frame builders --------
+
+    def _build_baseline_features(self) -> pd.DataFrame:
+        """SPY daily OHLC + SMA(200) + ADX(14) + RSI(2).
+
+        To compute SMA(200) and ADX(14) on date T, we need SPY OHLC from dates
+        before T. So we fetch a lookback buffer before `spec.start` and then
+        trim the result to the requested window.
+        """
+        # Wilder indicators need ~2*period to stabilize; SMA(200) needs 200.
+        # Pull ~260 trading days (≈1 year) of buffer to be safe.
+        buffer_days = 400  # calendar days, generous — extra is cheap
+        fetch_start = (pd.Timestamp(self.spec.start) - pd.Timedelta(days=buffer_days)).date()
+
+        log.info(
+            "fetching_spy_ohlc",
+            ticker=self.spec.ticker_spy,
+            fetch_start=str(fetch_start),
+            end=str(self.spec.end),
+        )
+        df = self._polygon.aggregates_daily_df(
+            self.spec.ticker_spy,
+            start=fetch_start,
+            end=self.spec.end,
+        )
+        if df.empty:
+            raise RuntimeError(
+                f"No SPY data returned from Polygon for {fetch_start}..{self.spec.end}"
+            )
+
+        close = df["close"]
+        high = df["high"]
+        low = df["low"]
+
+        out = pd.DataFrame(index=df.index)
+        out["spy_close"] = close
+        out["spy_sma_200"] = sma(close, self.spec.sma_period)
+        out["adx_14"] = adx(high, low, close, self.spec.adx_period)
+        out["rsi_2"] = rsi(close, self.spec.rsi_period)
+        out["available_at"] = df["available_at"]
+
+        # Trim to requested window now that indicators are computed.
+        # Keep only trading sessions per the NYSE calendar — Polygon
+        # occasionally returns non-session bars that we want to drop.
+        calendar_sessions = sessions_between(self.spec.start, self.spec.end)
+        keep_mask = out.index.isin(calendar_sessions)
+        out = out.loc[keep_mask].copy()
+
+        return out
+
+    # -------- Public API --------
+
+    def build(self) -> pd.DataFrame:
+        """Build the full feature frame for [spec.start, spec.end]."""
+        baseline = self._build_baseline_features()
+        # In later sprints: merge HMM features here via session index.
+        frame = baseline
+
+        # Point-in-time assertion — the one invariant that gates everything.
+        _assert_point_in_time(frame)
+
+        log.info(
+            "feature_frame_built",
+            rows=len(frame),
+            start=str(frame.index.min().date()) if len(frame) else None,
+            end=str(frame.index.max().date()) if len(frame) else None,
+        )
+        return frame
+
+    def write_parquet(self, frame: pd.DataFrame, out_dir: Path) -> Path:
+        """Persist a frame to Parquet at out_dir/features_{start}_{end}.parquet."""
+        out_dir.mkdir(parents=True, exist_ok=True)
+        start_str = frame.index.min().date().isoformat()
+        end_str = frame.index.max().date().isoformat()
+        path = out_dir / f"features_{start_str}_{end_str}.parquet"
+        frame.to_parquet(path, engine="pyarrow", compression="zstd")
+        log.info("wrote_parquet", path=str(path), rows=len(frame))
+        return path
+
+
+def _assert_point_in_time(frame: pd.DataFrame) -> None:
+    """Guardrail: `available_at` must not precede the session close it labels.
+
+    For a session S with close time C(S), any row indexed at S must have
+    `available_at` ≥ C(S). We tolerate exact equality (session-close features
+    become available *at* close).
+    """
+    if frame.empty:
+        return
+    if "available_at" not in frame.columns:
+        raise AssertionError("feature frame missing 'available_at' column")
+
+    # Compute expected session-close UTC for each row from the index.
+    from optionsr.utils.calendar import session_close_utc  # local import: avoid cycle
+
+    expected = pd.Series(
+        [session_close_utc(s.date()) for s in frame.index],
+        index=frame.index,
+        dtype="datetime64[ns, UTC]",
+    )
+
+    actual = pd.to_datetime(frame["available_at"], utc=True)
+    diff = (actual - expected).dt.total_seconds()
+    # Tolerance: ±60s for rounding differences between Polygon's reported bar
+    # timestamp and our calendar's close timestamp.
+    bad = diff[diff.abs() > 60]
+    if not bad.empty:
+        raise AssertionError(
+            f"point-in-time violation on {len(bad)} rows; examples: {bad.head(3).to_dict()}"
+        )

@@ -1,0 +1,65 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+# Cancel in-progress runs for the same ref when a new push lands.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint-type-test:
+    name: lint · type · test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          cache-dependency-glob: |
+            pyproject.toml
+            uv.lock
+
+      - name: Set up Python 3.12
+        run: uv python install 3.12
+
+      - name: Sync dependencies (dev extras)
+        run: uv sync --extra dev
+
+      - name: Ruff format check
+        run: uv run ruff format --check .
+
+      - name: Ruff lint
+        run: uv run ruff check .
+
+      - name: Mypy
+        run: uv run mypy src
+
+      # Unit tests: indicators, baseline classifier, pipeline internals.
+      - name: Unit tests
+        run: uv run pytest tests/unit -v --tb=short
+
+      # Gate 2 (one-bar delay) is the first enforced lookahead gate.
+      # Runs on every push and every PR. Never allowed to be skipped
+      # — if the harness breaks, CI fails. Per spec §7.2.
+      - name: Lookahead gates
+        run: uv run pytest tests/lookahead_gates -v --tb=short
+
+      # Integration tests require live API keys (Polygon, UW). They run
+      # only if those secrets are configured on the repo. Local dev runs
+      # them via `make test-integration`.
+      - name: Integration tests
+        if: ${{ env.POLYGON_API_KEY != '' && env.UNUSUAL_WHALES_API_KEY != '' }}
+        env:
+          POLYGON_API_KEY: ${{ secrets.POLYGON_API_KEY }}
+          UNUSUAL_WHALES_API_KEY: ${{ secrets.UNUSUAL_WHALES_API_KEY }}
+        run: uv run pytest tests/integration -v --tb=short

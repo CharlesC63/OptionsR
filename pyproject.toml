@@ -1,0 +1,118 @@
+[project]
+name = "optionsr"
+version = "0.0.1"
+description = "Systematic options trading bot. Regime-aware, agent-based, $10k account."
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+authors = [
+    { name = "Charles C.", email = "charleslyding97@gmail.com" },
+]
+license = { text = "Proprietary" }
+
+dependencies = [
+    # --- Data & numerics ---
+    "numpy>=1.26,<3",
+    "pandas>=2.2,<3",
+    "pyarrow>=15,<21",         # Parquet I/O
+    "scipy>=1.13,<2",
+    "python-dateutil>=2.9",
+    "pytz>=2024.1",
+    "pandas-market-calendars>=4.4",  # NYSE sessions, DST-safe
+    # --- HTTP / clients ---
+    "httpx>=0.27,<0.29",
+    "tenacity>=8.3,<10",       # retries with backoff
+    "orjson>=3.10",
+    # --- Config / secrets ---
+    "pydantic>=2.7,<3",
+    "pydantic-settings>=2.3,<3",
+    "python-dotenv>=1.0",
+    # --- Logging / observability ---
+    "structlog>=24.1",
+    "rich>=13.7",
+    # --- Indicators (baseline needs ADX/RSI) ---
+    # pandas-ta is unmaintained; we compute ADX/RSI/EMA ourselves to control behavior.
+]
+
+[project.optional-dependencies]
+# Step 3 of build order brings in pomegranate for the HMM. Keep it optional so
+# v0 baseline doesn't drag in a ~200MB install chain during the first sprint.
+hmm = [
+    "pomegranate>=1.1,<2",
+    "torch>=2.3,<3",            # pomegranate backend
+]
+dev = [
+    "pytest>=8.2",
+    "pytest-cov>=5",
+    "pytest-xdist>=3.6",
+    "hypothesis>=6.100",        # property-based tests for lookahead gates
+    "ruff>=0.5",
+    "mypy>=1.10",
+    "pre-commit>=3.7",
+    "ipython>=8.25",
+    "ipykernel>=6.29",
+]
+
+[build-system]
+requires = ["hatchling>=1.24"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/optionsr"]
+
+# --------------------- tooling config ---------------------
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = [
+    "E",   # pycodestyle
+    "F",   # pyflakes
+    "I",   # isort
+    "B",   # bugbear
+    "UP",  # pyupgrade
+    "N",   # naming
+    "SIM", # simplify
+    "RUF",
+]
+ignore = [
+    "E501",   # line-too-long handled by formatter
+    "B008",   # default factories in fn args (common in FastAPI-style code)
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["optionsr"]
+
+[tool.ruff.format]
+quote-style = "double"
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+warn_unused_ignores = true
+warn_redundant_casts = true
+disallow_untyped_defs = true
+ignore_missing_imports = true   # pomegranate / third-party stubs are patchy
+files = ["src/optionsr"]
+
+[tool.pytest.ini_options]
+minversion = "8.0"
+testpaths = ["tests"]
+addopts = [
+    "-ra",
+    "--strict-config",
+    "--strict-markers",
+    "--tb=short",
+]
+markers = [
+    "lookahead_gate: tests in tests/lookahead_gates/ that enforce no-future-info discipline. Never skip.",
+    "integration: hits live APIs; skipped by default in CI.",
+    "slow: >5s runtime.",
+]
+filterwarnings = [
+    "error",
+    "ignore::DeprecationWarning:pandas.*",
+    "ignore::FutureWarning:pandas.*",
+]

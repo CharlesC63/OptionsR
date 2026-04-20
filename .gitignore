@@ -1,0 +1,64 @@
+# --- Python ---
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+.venv/
+venv/
+env/
+ENV/
+.eggs/
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+htmlcov/
+
+# --- IDE ---
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# --- OS ---
+.DS_Store
+Thumbs.db
+
+# --- Secrets ---
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*_credentials.json
+credentials/
+secrets/
+
+# --- Data (never commit cached market data) ---
+data/
+~/data/
+*.parquet
+*.feather
+*.h5
+*.hdf5
+.cache/
+local_cache/
+
+# --- Models (never commit fitted HMMs) ---
+models/
+*.pkl
+*.pickle
+*.joblib
+
+# --- Notebooks ---
+.ipynb_checkpoints/
+*.ipynb
+
+# --- Logs ---
+logs/
+*.log
