@@ -40,7 +40,9 @@ credentials/
 secrets/
 
 # --- Data (never commit cached market data) ---
-data/
+# Anchor these to the repo root (leading /) so they don't accidentally
+# match `src/optionsr/data/` — the Python source module for data clients.
+/data/
 ~/data/
 *.parquet
 *.feather
