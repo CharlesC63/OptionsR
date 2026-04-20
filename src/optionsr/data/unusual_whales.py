@@ -4,17 +4,27 @@ Scope (v0):
 - ``/api/stock/{ticker}/greek-exposure`` — historical daily dealer Greek
   exposure (aggregate, not strike-level). Canonical source per spec §5.3.
 
-Endpoint contract (verified against UW docs 2026-04-19):
+Endpoint contract (verified against live UW API 2026-04-19):
 
 - **Path**: ``/api/stock/{ticker}/greek-exposure``
-- **Query params**: ``date`` (optional, single date — snapshot), ``timeframe``
-  (optional — returns a historical series). We use ``timeframe`` for
-  backtests and ``date`` for one-off point queries.
+- **Query params**:
+
+  * No params → returns ~250 most-recent trading days as a time series.
+  * ``date=YYYY-MM-DD`` → single-day snapshot for that session.
+  * The docs mention a ``timeframe`` param, but Advanced-tier values
+    like ``MONTH`` / ``YEAR`` return HTTP 422. We don't use it.
+
+- **Historical depth** (Advanced tier): snapshot queries are limited
+  to the last 90 trading days; the time-series call always returns
+  the trailing ~1 year. For full history, email
+  ``dev@unusualwhales.com`` — UW's 403 response links there
+  explicitly. See ``ISSUES.md`` ISSUE-002.
 - **Response fields**: ``date``, ``call_gamma``, ``put_gamma``,
   ``call_delta``, ``put_delta``, ``call_charm``, ``put_charm``,
-  ``call_vanna``, ``put_vanna``. No single "gex" field — net GEX is
-  ``call_gamma + put_gamma`` (dealer convention: calls positive, puts
-  negative; UW returns them already signed).
+  ``call_vanna``, ``put_vanna``. Values come back as **strings** (UW
+  preserves precision). No single "gex" field — net GEX is
+  ``call_gamma + put_gamma`` (dealer-signed: calls positive, puts
+  negative).
 
 Required headers:
 - ``Authorization: Bearer <API_KEY>``
@@ -150,26 +160,14 @@ class UnusualWhalesClient:
 
     # -------- Public API --------
 
-    def greek_exposure_history(
-        self,
-        ticker: str,
-        timeframe: str = "YEAR",
-    ) -> list[dict[str, Any]]:
+    def greek_exposure_history(self, ticker: str) -> list[dict[str, Any]]:
         """Raw historical Greek-exposure rows for a ticker.
 
-        ``timeframe`` values per UW docs: commonly ``DAY``, ``WEEK``,
-        ``MONTH``, ``YEAR``, ``YTD``. The response is a JSON object with
-        ``data`` containing a list of daily rows (one per trading session
-        in the window).
-
-        For ranges longer than ``YEAR``, call this repeatedly with
-        adjusted ``date`` anchors — see ``gex_daily`` for the windowed
-        helper used by the feature pipeline.
+        Returns the ~250 most-recent trading days of daily aggregate
+        dealer Greeks — the maximum depth the endpoint gives on the
+        Advanced tier.
         """
-        raw = self._get(
-            f"/api/stock/{ticker}/greek-exposure",
-            params={"timeframe": timeframe},
-        )
+        raw = self._get(f"/api/stock/{ticker}/greek-exposure")
         rows = raw.get("data") if isinstance(raw, dict) else raw
         if not isinstance(rows, list):
             raise UnusualWhalesError(f"Unexpected UW /greek-exposure response shape: {type(rows)}")
@@ -180,17 +178,15 @@ class UnusualWhalesClient:
         ticker: str,
         start: date,
         end: date,
-        timeframe: str = "YEAR",
     ) -> list[GexPoint]:
-        """Historical daily dealer GEX for a ticker, filtered to ``[start, end]``.
+        """Daily dealer GEX for a ticker, filtered to ``[start, end]``.
 
-        UW's ``/greek-exposure`` returns a full timeframe window in one
-        call; we fetch once and client-side-filter. For multi-year
-        backtests the caller is responsible for chunking (e.g. one call
-        per year with ``timeframe="YEAR"``). A future revision of this
-        method can auto-chunk if we see UW truncation.
+        The endpoint returns only the trailing ~1 year on Advanced, so
+        requests for older windows will silently return fewer rows than
+        the caller asks for. Callers that need multi-year depth must
+        treat missing rows as data-not-available, not zero-GEX.
         """
-        rows = self.greek_exposure_history(ticker, timeframe=timeframe)
+        rows = self.greek_exposure_history(ticker)
         points: list[GexPoint] = []
         for row in rows:
             session_str = row.get("date")
@@ -236,9 +232,8 @@ class UnusualWhalesClient:
         ticker: str,
         start: date,
         end: date,
-        timeframe: str = "YEAR",
     ) -> pd.DataFrame:
-        points = self.gex_daily(ticker, start, end, timeframe=timeframe)
+        points = self.gex_daily(ticker, start, end)
         df = pd.DataFrame(p.to_row() for p in points)
         if df.empty:
             return df

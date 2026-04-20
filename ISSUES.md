@@ -26,6 +26,31 @@ this repo and must stay outside. User has elected not to rotate for now.
 
 _None yet._
 
+## Data-access constraints
+
+### ISSUE-002 — UW `/greek-exposure` historical depth limited to ~1 year
+**Severity:** Medium (blocks spec §5.3 as written)
+**Status:** Confirmed against live API 2026-04-19
+**Description:** The ticker-level aggregate GEX endpoint
+(`/api/stock/{ticker}/greek-exposure`) returns only the trailing ~250
+trading days on the Advanced tier. Snapshot queries via `?date=` are
+capped at the last 90 trading days. This makes it impossible to
+reconstruct multi-year GEX history (which spec §5.3 assumes the HMM
+can train on 2014–2024).
+**UW's own guidance** (from the 403 body): email `dev@unusualwhales.com`
+with a use case to request full historical access.
+**v0 impact:**
+- Baseline classifier (§5.4) is **unaffected** — uses SPY / SMA200 /
+  ADX(14) / RSI(2), no GEX.
+- HMM sprint: two options — (a) drop GEX from the HMM feature set
+  and fit only on SPX + VIX features, or (b) request full history
+  from UW before the HMM sprint starts.
+- Execution Context (§2.2): intraday GEX proxy still feasible via
+  Polygon Options Advanced + our own gamma computation on live chain.
+**Action when resolved:** either email UW for full history (then bulk
+download and cache to Parquet), or amend §5.3 to declare GEX an
+execution-context-only input.
+
 ## Deferred items (tracked, not blocking)
 
 ### DEFER-001 — In-house GEX computation
