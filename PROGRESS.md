@@ -35,18 +35,20 @@ Updated: 2026-04-19 23:30 ET
 - [x] **Full distribution sanity**: CHOP 31.6% / MIXED 28.5% / BULL_TREND 12.6% / BULL_REVERT 12.6% / BEAR_TREND 8.6% / BEAR_CHOP 3.9% / BEAR_REVERT 2.2% — intuitive for a decade of mostly bull markets
 - [x] Added `tests/integration/test_live_clients.py` (Polygon schema + UW schema + GEX summation). Auto-skips without keys
 - [x] Logged ISSUE-002: UW GEX history on Advanced is ~1 year only, not the 10+ years spec §5.3 assumed
+- [x] **ISSUE-002 resolved 2026-04-20**: decision to build in-house GEX from Polygon flat-files (DEFER-001 promoted to v0.5). Ruled out UW data shop (1-year only, same as free API), Theta Data (no pre-computed GEX, redundant with Polygon), FlashAlpha (history depth undisclosed), SpotGamma (research sub, not bulk feed).
 
 ## In progress
 
-- [ ] Decide on UW GEX history (ISSUE-002): email UW for full data, or drop GEX from the HMM feature set.
-- [ ] Begin tuple-axes features (VIX / VIX9D / VVIX / VIX futures via Polygon).
+- [ ] Write DEFER-001 sub-spec (dealer assumption, strike coverage, 0DTE handling, validation plan, caching, compute budget) before any GEX compute code
+- [ ] Begin tuple-axes features (VIX / VIX9D / VVIX / VIX futures via Polygon) — parallel track, no GEX dependency
 
 ## Next up (in order)
 
-1. **Decide GEX policy** (ISSUE-002): email `dev@unusualwhales.com` for full history, OR amend spec §5.3 to declare GEX an execution-context-only input.
-2. Evaluate Polygon flat-files (S3 `flatfiles` bucket at `files.massive.com`) for bulk historical ingest — would speed up multi-year backfills and potentially enable in-house GEX computation (DEFER-001).
-3. Start tuple-axes feature work: VIX / VIX9D / VVIX / VIX futures term structure, RV(20d).
-4. HMM sprint: `optionsr.regime.hmm` via pomegranate; filtered-posterior P&L harness; Gate 4b.
+1. **DEFER-001 sub-spec** — land a short design note under `docs/` covering all 7 open questions in ISSUES.md before writing compute code.
+2. **Polygon flat-files smoke test** — confirm read access to S3 `flatfiles` bucket at `files.massive.com`, download one options-EOD day for SPY/SPX, inspect schema (Greeks present? or must we recompute from IV + spot?).
+3. **Tuple-axes features** (parallel track): VIX / VIX9D / VVIX / VIX futures term structure, RV(20d). No GEX dependency.
+4. **GEX backfill prototype**: single day → single month → full 2014→2025 once methodology validates against UW live data (ρ ≥ 0.90 on 2025-04→2026-04 overlap).
+5. **HMM sprint**: `optionsr.regime.hmm` via pomegranate; filtered-posterior P&L harness; Gate 4b.
 
 ## Deferred to later sprints
 
