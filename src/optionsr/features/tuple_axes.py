@@ -144,8 +144,7 @@ class TupleAxesPipeline:
         )
         if df.empty:
             raise RuntimeError(
-                f"No data returned for tuple-axes ticker {ticker} "
-                f"({fetch_start}..{self.spec.end})"
+                f"No data returned for tuple-axes ticker {ticker} ({fetch_start}..{self.spec.end})"
             )
         return df
 

@@ -225,9 +225,7 @@ def test_feature_pipeline_integration_with_tuple_axes(
         [session_close_utc(s.date()) for s in frame.index],
         index=frame.index,
     )
-    diff = (
-        pd.to_datetime(frame["available_at"], utc=True) - expected_close
-    ).dt.total_seconds()
+    diff = (pd.to_datetime(frame["available_at"], utc=True) - expected_close).dt.total_seconds()
     assert (diff.abs() <= 60).all()
 
 
