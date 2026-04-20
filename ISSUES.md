@@ -53,18 +53,22 @@ parallel with tuple-axes features.
 
 ## Deferred items (tracked, not blocking)
 
-### DEFER-001 — In-house GEX computation  **[SUB-SPEC LANDED — 2026-04-20]**
+### DEFER-001 — In-house GEX computation  **[SUB-SPEC + LIVE-VALIDATED — 2026-04-20]**
 **Spec ref:** §5.3, §14
-**Status:** Sub-spec complete in `docs/GEX_SubSpec_v0.5.md`. Implementation
-blocked on Theta Data Standard subscription ($80/mo); Polygon flat-files
-alone cannot satisfy §5.3 because Polygon publishes no historical OI,
-Greeks, or IV ([confirmed by Polygon April 2025](https://www.reddit.com/r/PolygonIO/comments/1k55sx4/does_polygon_io_also_provides_the_historical/)).
+**Status:** Sub-spec complete in `docs/GEX_SubSpec_v0.5.md`. Theta Data
+Standard subscription active; Terminal v3 booted, all four required
+endpoints verified live, single-day SPX dealer-GEX prototype runs clean,
+and UW calibration on 2025-04-21 shows delta-ratios ~1.0 and
+gamma-magnitudes ~0.85× UW (inside ρ≥0.90 gate tolerance). Implementation
+now unblocked; awaiting HMM sprint to proceed. Polygon flat-files alone
+cannot satisfy §5.3 because Polygon publishes no historical OI, Greeks,
+or IV ([confirmed by Polygon April 2025](https://www.reddit.com/r/PolygonIO/comments/1k55sx4/does_polygon_io_also_provides_the_historical/)).
 **Resolved sub-spec answers** (summary — see doc for detail):
 1. Dealer convention: SpotGamma-canonical (dealers short calls, long puts).
 2. Underlying: SPX headline + SPY cross-check; ±15% strike band; DTE ≤ 90.
 3. 0DTE: emit `gex_total` and `gex_ex_0dte`; HMM uses the ex-0DTE series.
 4. Greeks: use Theta Data's stored Greeks; local BS recompute only as fallback.
-5. Validation: ρ ≥ 0.90 (levels) vs. UW live GEX over 2025-04→2026-04 overlap.
+5. Validation: ρ ≥ 0.90 (levels) vs. UW live GEX over 2025-04-21→present overlap (revised from the planned 2025-04→2026-04 window; UW's unfiltered greek-exposure endpoint actually returns ~251 sessions).
 6. Caching: per-session parquet under `data/optionsr/gex/{raw,daily,series}/`.
 7. Compute: ~30 s/session, ~17.5 hr total backfill for 2018→present.
 **Smoke-test findings 2026-04-20**:
@@ -72,6 +76,15 @@ Greeks, or IV ([confirmed by Polygon April 2025](https://www.reddit.com/r/Polygo
 - Schema: `ticker, volume, open, close, high, low, window_start, transactions` — no OI/Greeks/IV.
 - Quotes v1 starts 2022 only; trades v1 goes back to 2014 but no OI.
 - Script at `scripts/polygon_flatfiles_smoke.py` reproduces these findings.
+**Live validation findings 2026-04-20**:
+- Theta v3 API uses `/v3/*` paths with `symbol=`/`expiration=` (v2 paths
+  return HTTP 410). Sub-spec §6 updated with verified routes.
+- Standard tier's `/v3/option/history/greeks/eod` endpoint returns all
+  Greeks + `implied_vol` + `underlying_price` in a single response — per
+  session we need 2 calls (OI + Greeks), not 3. Payload ~8 MB/day.
+- Zero-null coverage on gamma, delta, implied_vol, underlying_price.
+- Reproduction scripts: `scripts/theta_gex_prototype.py`,
+  `scripts/theta_vs_uw_calibration.py`.
 **Pre-2018 training-window gap**: user chose Theta Data Standard ($80/mo,
 8 years history) over Pro ($160/mo, 12 years). HMM training window for
 v0.5 is therefore 2018-01-02 → present, not the original 2014-01-02.

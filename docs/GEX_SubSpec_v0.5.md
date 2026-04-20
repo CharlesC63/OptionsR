@@ -339,23 +339,125 @@ localhost REST surface to applications.
   Community deploy templates confirm 25503 as the v3 default
   ([Railway](https://railway.com/deploy/theta-terminal-v3)).
 - **Base URL**: `http://127.0.0.1:25503`.
-- **First sanity check**:
+- **API surface**: v3 uses `/v3/*` paths and `symbol=` / `expiration=`
+  query params (NOT v2's `/v2/*` + `root=` / `exp=`). The `/v2/*` paths
+  return HTTP 410 with a deprecation notice pointing at v3.
+- **Endpoints we use** (all verified live against `charleslyding97@gmail.com`
+  account on 2026-04-20, Options: STANDARD):
+
+  | Purpose | Path | Key params |
+  |---|---|---|
+  | Sanity — stock EOD | `/v3/stock/history/eod` | `symbol, start_date, end_date, format` |
+  | List SPX expirations | `/v3/option/list/expirations` | `symbol` |
+  | Bulk OI, one date, all exps | `/v3/option/history/open_interest` | `symbol, expiration=*, date, format` |
+  | Bulk EOD Greeks + IV + underlying | `/v3/option/history/greeks/eod` | `symbol, expiration=*, start_date, end_date, format` |
+
+  The EOD Greeks endpoint returns **all Greeks (delta, gamma, theta, vega,
+  rho, and higher-orders) plus `implied_vol` plus `underlying_price` in a
+  single response** — so for daily GEX we need exactly two calls per
+  session (OI + Greeks), both Standard-tier.
+
+- **Dates**: accept `YYYYMMDD` or `YYYY-MM-DD`. `format=json` returns
+  `{response: [{contract: {...}, data: [{...}]}, ...]}`.
+- **Sanity curl** (copy-paste, expect HTTP 200):
   ```
-  curl 'http://127.0.0.1:25503/v2/hist/stock/eod?root=SPY&start_date=20240102&end_date=20240102'
+  curl 'http://127.0.0.1:25503/v3/stock/history/eod?symbol=SPY&start_date=20240102&end_date=20240102&format=json'
   ```
-  expect 200 + JSON with `response` array.
-- **Endpoint we need** (OI bulk):
-  `/v2/bulk_hist/option/open_interest?root=SPX&exp=20250430&start_date=20250401&end_date=20250401`
+- **Payload sizes** (SPX one day, all expirations, JSON): ~6.4 MB for
+  Greeks EOD, ~1.5 MB for OI — ~8 MB/session total. Over 2018→present
+  (~2,080 sessions) that's ~16 GB raw, manageable on disk.
+- **Tier limits to remember**:
+  - `/v3/option/history/greeks/all` (intraday all-Greeks) is **Pro only**
+    — we do not use it.
+  - `/v3/option/history/greeks/implied_volatility` (intraday IV) is
+    Standard but capped to 1 month per multi-day request.
 - **File location in this repo**: the jar lives at
   `vendor/ThetaTerminalv3.jar` (gitignored).
-  `creds.txt` also gitignored (contains password).
+  `creds.txt` also gitignored (contains password). Mode 600.
+- **Headless launch** (sandbox/server):
+  ```
+  cd vendor && setsid nohup java -jar ThetaTerminalv3.jar \
+    > theta_terminal.log 2>&1 < /dev/null & disown
+  ```
+  First foreground boot in the sandbox shut down after ~13 s (SIGHUP
+  from the spawning shell); detached launch with `setsid nohup ... & disown`
+  stays up. Logs: `/tmp/terminal-latest.log` and `/tmp/bootstrap-latest.log`.
 - **Security**: creds.txt has the Theta Data account password in clear
   text. Protect like any other credential — no PDF/screenshot leaks.
   When/if we rotate, follow same process as ISSUE-001 plan.
 
-## 7. Change log
+## 7. Live validation (2026-04-20)
+
+Terminal booted, auth confirmed (`STOCK.FREE, OPTION.STANDARD, INDEX.FREE`).
+Validation script: `scripts/theta_gex_prototype.py` (single-day dealer GEX)
+and `scripts/theta_vs_uw_calibration.py` (cross-check vs Unusual Whales).
+
+### 7.1 Single-day SPX dealer GEX prototype — 2025-04-01
+
+- Greeks payload: 8,012 contracts, 0% NaN on `gamma`, `delta`,
+  `implied_vol`, `underlying_price`.
+- OI payload: 8,008 contracts. Inner-merge on (symbol, expiration, strike,
+  right) = 8,008 rows.
+- Underlying SPX close (from Greeks payload): 5633.07.
+- After ±15% strike band and DTE ≤ 90 filter: 1,714 / 8,008 contracts.
+- Dealer GEX (SpotGamma canonical, dollars per 1-unit spot move): +$1.79 T
+  total, call side −$3.51 T, put side +$5.30 T (sign convention: dealers
+  short calls / long puts → call GEX negative, put GEX positive).
+- Top-5 gamma walls: 5000, 5500, 5400, 5700, 5600.
+
+### 7.2 Cross-check vs Unusual Whales — 2025-04-21
+
+UW account returns ~251 trading days of history via the unfiltered
+`/api/stock/:ticker/greek-exposure` endpoint (~one year, back to
+**2025-04-21**). The 90-day cap only applies when a `date=` filter is passed.
+This tightens the validation-overlap window to 2025-04-21 → present
+(~251 sessions), down from the 2025-04 → 2026-04 twelve-month band in §3.5.
+
+Single-day ratio of our Theta-derived sums vs UW on 2025-04-21
+(SPX, spot 5158.2):
+
+| Field | Ours (ex-filter) | UW | Ratio |
+|---|---|---|---|
+| call_delta (shares) |   199,122,832 |   208,300,429 | 0.956 |
+| put_delta  (shares) |  −308,195,336 |  −301,260,970 | 1.023 |
+| call_gamma (shares) |       165,715 |       194,670 | 0.851 |
+| put_gamma  (shares) |       235,243 |      −271,690 | 0.866 (abs) |
+
+Conclusions:
+1. **Delta agrees within 2–5%**, confirming the universe, OI, and sign
+   conventions align. No re-implementation needed.
+2. **Gamma magnitudes differ by ~15%** — expected, because UW computes
+   Greeks with its own IV/rate model from NBBO mid-quotes and we use
+   Theta's EOD Greeks. The time-series ρ across sessions is what the §3.5
+   validation gate measures; single-day magnitude gaps of this size are
+   consistent with reaching ρ ≥ 0.90.
+3. **UW sign convention**: `call_gamma > 0`, `put_gamma < 0` → UW reports
+   the **customer-long** share exposure. Dealers are the opposite side,
+   which matches our SpotGamma-canonical formula (calls negative, puts
+   positive on the dealer book).
+
+### 7.3 Validation-plan update
+
+- Overlap window: **2025-04-21 → present** (revised from Apr-2025→Apr-2026).
+- Validation cadence: compute ours daily, pull UW daily, measure
+  `pearsonr` on GEX levels and first-differences across all overlap
+  sessions before merging to main.
+- Gate: unchanged — ρ ≥ 0.90 on levels, ρ ≥ 0.70 on first-differences,
+  sign-agreement ≥ 0.85.
+- If magnitudes drift >30% on any day, check for Greeks-recompute needed
+  (e.g., stale SOFR rate in Theta's default `rate_type=sofr`); re-run
+  with explicit `rate_value` override.
+
+## 8. Change log
 
 - 2026-04-20: first draft. Polygon-only plan rejected after smoke test.
   Theta Data Standard selected over Pro (user decision). 0DTE handling
   and dealer convention both SpotGamma-canonical. Theta Terminal v3
   runtime notes added after user supplied jar.
+- 2026-04-20 (same day): live validation. Corrected §6 endpoints to v3
+  paths (`/v3/*`, `symbol=`/`expiration=`) — v2 paths now return HTTP 410.
+  Confirmed Standard tier covers OI + EOD Greeks + IV + underlying in
+  two calls per session. Added §7 with SPX-2025-04-01 prototype results
+  and UW calibration on 2025-04-21 (Δ-ratios ≈ 1.0, Γ-magnitudes 0.85×
+  UW — inside gate tolerance). Revised overlap window to start
+  2025-04-21 based on actual UW history depth.

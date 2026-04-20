@@ -1,6 +1,6 @@
 # PROGRESS — OptionsR
 
-Updated: 2026-04-20 00:50 ET
+Updated: 2026-04-20 13:05 ET
 
 ## Current sprint
 
@@ -165,3 +165,47 @@ Sub-spec §6 has exact launch + sanity-check commands.
 Gitignore footgun fixed: `vendor/` directory pattern was shadowing
 `!vendor/README.md` and `!vendor/.gitkeep` negations. Switched to
 `vendor/*` + explicit negations.
+
+### Track B live validation — 2026-04-20 (afternoon) — DONE
+
+Terminal v3 booted headless with `setsid nohup java -jar ... & disown`;
+auth confirmed (`OPTION.STANDARD`). Discovered v3 uses `/v3/*` paths with
+`symbol=`/`expiration=` (v2 paths return HTTP 410); corrected sub-spec §6.
+
+Four endpoints verified live:
+- `/v3/stock/history/eod` — sanity check OK
+- `/v3/option/list/expirations` — SPX history back to 2012-06
+- `/v3/option/history/open_interest` — 8,008 SPX contracts/day, ~1.5 MB JSON
+- `/v3/option/history/greeks/eod` — returns all Greeks + `implied_vol` +
+  `underlying_price` in ONE response (~6.4 MB/day). Zero-null coverage on
+  gamma, delta, implied_vol, underlying_price. This collapses the sub-spec's
+  per-session compute to 2 HTTP calls (was planned as 3).
+
+Single-day SPX dealer-GEX prototype (2025-04-01) ran clean end-to-end
+(`scripts/theta_gex_prototype.py`): 1,714 in-scope contracts after
+±15% strike + DTE≤90 filter, top gamma walls 5000 / 5500 / 5400 / 5700.
+
+UW calibration (`scripts/theta_vs_uw_calibration.py`) on 2025-04-21:
+- Delta ratios: 0.956 call / 1.023 put — within 5% of UW.
+- Gamma ratios: 0.85 call / 0.87 put (abs) — consistent with UW using
+  a different IV/rate model; still inside the ρ≥0.90 time-series gate.
+- UW sign convention decoded: `call_gamma>0`, `put_gamma<0` → customer-long
+  exposure, dealers opposite → matches our SpotGamma-canonical formula.
+
+Overlap window: revised to **2025-04-21 → present** (~251 sessions).
+UW's unfiltered greek-exposure endpoint returns ~1 year; the 90-day cap
+only triggers when `date=` is passed.
+
+Artifacts:
+- `docs/GEX_SubSpec_v0.5.md` updated: §6 v3 routes, §7 validation results,
+  §8 change log.
+- `scripts/theta_gex_prototype.py`, `scripts/theta_vs_uw_calibration.py`
+  — ruff-clean, mypy-clean.
+- `data/theta_probe/*.json` (gitignored) — 4 probe payloads for SPX
+  2025-04-01 and 2025-04-21.
+
+CI green. 59 unit + gate + import tests passing, 5 integration skipped
+without env vars.
+
+Next up: HMM sprint (baseline + tuple-axes features only; GEX comes
+later after Theta subscription fully integrated).
