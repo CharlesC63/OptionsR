@@ -64,3 +64,12 @@ models/
 # --- Logs ---
 logs/
 *.log
+
+# --- Vendor binaries / third-party daemons (licensed, not redistributable) ---
+# Note: do NOT use `vendor/` here — that matches the directory and shadows
+# negations. Use globs that only match files inside vendor/.
+vendor/*
+!vendor/.gitkeep
+!vendor/README.md
+creds.txt
+*.jar

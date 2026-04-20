@@ -53,24 +53,29 @@ parallel with tuple-axes features.
 
 ## Deferred items (tracked, not blocking)
 
-### DEFER-001 — In-house GEX computation  **[PROMOTED to v0.5 — 2026-04-20]**
+### DEFER-001 — In-house GEX computation  **[SUB-SPEC LANDED — 2026-04-20]**
 **Spec ref:** §5.3, §14
-**Status:** Active sprint. Promoted because ISSUE-002 forced the
-decision earlier than originally planned. v0 baseline classifier does
-not depend on this; HMM sprint does.
-**Sub-spec required before coding** (pending):
-1. Dealer-positioning assumption (naive long-calls / short-puts vs.
-   UW-style customer flow model).
-2. Strike coverage (SPY vs. SPX vs. both) and expiry window (4 nearest
-   per SpotGamma canon vs. full chain).
-3. 0DTE handling — included in total, or separate signal?
-4. Gamma recomputation vs. using Polygon-stored Greeks (if present
-   in flat-files at EOD).
-5. Validation plan: agreement ≥ ρ=0.90 with UW live GEX on overlapping
-   2025-04→2026-04 window before accepting the historical series.
-6. Caching strategy (Parquet per day under `data/optionsr/gex/`).
-7. Compute cost estimate for full 2014→present backfill on this
-   sandbox (2 vCPU / 8 GB).
+**Status:** Sub-spec complete in `docs/GEX_SubSpec_v0.5.md`. Implementation
+blocked on Theta Data Standard subscription ($80/mo); Polygon flat-files
+alone cannot satisfy §5.3 because Polygon publishes no historical OI,
+Greeks, or IV ([confirmed by Polygon April 2025](https://www.reddit.com/r/PolygonIO/comments/1k55sx4/does_polygon_io_also_provides_the_historical/)).
+**Resolved sub-spec answers** (summary — see doc for detail):
+1. Dealer convention: SpotGamma-canonical (dealers short calls, long puts).
+2. Underlying: SPX headline + SPY cross-check; ±15% strike band; DTE ≤ 90.
+3. 0DTE: emit `gex_total` and `gex_ex_0dte`; HMM uses the ex-0DTE series.
+4. Greeks: use Theta Data's stored Greeks; local BS recompute only as fallback.
+5. Validation: ρ ≥ 0.90 (levels) vs. UW live GEX over 2025-04→2026-04 overlap.
+6. Caching: per-session parquet under `data/optionsr/gex/{raw,daily,series}/`.
+7. Compute: ~30 s/session, ~17.5 hr total backfill for 2018→present.
+**Smoke-test findings 2026-04-20**:
+- Polygon `us_options_opra/day_aggs_v1` starts 2014-06-02 (not 2014-01-02).
+- Schema: `ticker, volume, open, close, high, low, window_start, transactions` — no OI/Greeks/IV.
+- Quotes v1 starts 2022 only; trades v1 goes back to 2014 but no OI.
+- Script at `scripts/polygon_flatfiles_smoke.py` reproduces these findings.
+**Pre-2018 training-window gap**: user chose Theta Data Standard ($80/mo,
+8 years history) over Pro ($160/mo, 12 years). HMM training window for
+v0.5 is therefore 2018-01-02 → present, not the original 2014-01-02.
+Upgrade path to Pro preserved if pre-2018 regimes matter empirically.
 
 ### DEFER-002 — Semantic state scalar calibration
 **Spec ref:** §9.2, §13 Q4

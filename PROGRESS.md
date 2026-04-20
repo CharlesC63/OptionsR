@@ -1,6 +1,6 @@
 # PROGRESS — OptionsR
 
-Updated: 2026-04-20 00:30 ET
+Updated: 2026-04-20 00:50 ET
 
 ## Current sprint
 
@@ -36,19 +36,21 @@ Updated: 2026-04-20 00:30 ET
 - [x] Added `tests/integration/test_live_clients.py` (Polygon schema + UW schema + GEX summation). Auto-skips without keys
 - [x] Logged ISSUE-002: UW GEX history on Advanced is ~1 year only, not the 10+ years spec §5.3 assumed
 - [x] **ISSUE-002 resolved 2026-04-20**: decision to build in-house GEX from Polygon flat-files (DEFER-001 promoted to v0.5). Ruled out UW data shop (1-year only, same as free API), Theta Data (no pre-computed GEX, redundant with Polygon), FlashAlpha (history depth undisclosed), SpotGamma (research sub, not bulk feed).
+- [x] **Track B — DEFER-001 sub-spec landed 2026-04-20** (sub-spec at `docs/GEX_SubSpec_v0.5.md`): Polygon flat-files smoke test confirmed no historical OI/Greeks/IV available from Polygon on any tier; data starts 2014-06-02. Decision: fund Theta Data Standard ($80/mo) for OI + Greeks + IV; HMM training window shortened to 2018-01-02 → present. Seven DEFER-001 questions answered (SpotGamma dealer convention, SPX headline + SPY cross-check, ±15% strike band, DTE ≤ 90, split `gex_total` vs `gex_ex_0dte`, vendor Greeks direct, ρ ≥ 0.90 validation vs UW). Smoke-test script at `scripts/polygon_flatfiles_smoke.py`; Theta Terminal v3 jar staged under gitignored `vendor/`.
 - [x] **Track A — Tuple-axes features landed 2026-04-20** (commit a08c62b): VIXY (unadjusted) for VIX level, VIXY/VIXM ratio for term structure, SPY realized vol (9d/20d) in-house. Polygon Stocks tier blocks indices (I:VIX 403) so ETF proxies chosen. Swapped VXZ→VIXM after discovering VXZ 2019 data gap post-ETN maturity. Fixed VIXY split-adjustment bug (6 reverse splits, cumulative ≈6400:1) by adding `adjusted` kwarg to PolygonClient and using unadjusted for levels/ratios. Live backfill 2014-2024: 2,768 sessions, 12 columns, 0 NaN, 71s. Tests 50→64 passing. CI green.
 
 ## In progress
 
-- [ ] Write DEFER-001 sub-spec (dealer assumption, strike coverage, 0DTE handling, validation plan, caching, compute budget) before any GEX compute code
+- [ ] Subscribe to Theta Data Standard ($80/mo), boot Theta Terminal v3 locally, smoke-test OI endpoint on a live SPX chain to confirm sub-spec assumptions
 
 ## Next up (in order)
 
-1. **DEFER-001 sub-spec** — land a short design note under `docs/` covering all 7 open questions in ISSUES.md before writing compute code.
-2. **Polygon flat-files smoke test** — confirm read access to S3 `flatfiles` bucket at `files.massive.com`, download one options-EOD day for SPY/SPX, inspect schema (Greeks present? or must we recompute from IV + spot?).
+1. ~~**DEFER-001 sub-spec**~~ — DONE. `docs/GEX_SubSpec_v0.5.md` covers all 7 questions.
+2. ~~**Polygon flat-files smoke test**~~ — DONE. Schema has no OI/Greeks/IV; decision is to use Theta Data Standard for those.
 3. ~~**Tuple-axes features**~~ — DONE (commit a08c62b). VVIX deferred (no ETF proxy); revisit when Polygon Indices tier comes in scope.
-4. **GEX backfill prototype**: single day → single month → full 2014→2025 once methodology validates against UW live data (ρ ≥ 0.90 on 2025-04→2026-04 overlap).
-5. **HMM sprint**: `optionsr.regime.hmm` via pomegranate; filtered-posterior P&L harness; Gate 4b.
+4. **Theta Terminal live check** — after subscription, boot `vendor/ThetaTerminalv3.jar`, hit `/v2/bulk_hist/option/open_interest` for SPX on one recent session, confirm sub-spec endpoint and schema.
+5. **GEX backfill prototype**: single day → single month → full 2018→2026 once methodology validates against UW live data (ρ ≥ 0.90 on 2025-04→2026-04 overlap).
+6. **HMM sprint**: `optionsr.regime.hmm` via pomegranate; filtered-posterior P&L harness; Gate 4b.
 
 ## Deferred to later sprints
 
@@ -123,3 +125,43 @@ RSI2 7.82 on 2024-12-31 → BULL_REVERT).
 Tests: 50 → 64 passing. New: 7 unit tests for tuple_axes, 2 live integration
 tests, 5 new indicator tests for realized_vol. First push tripped ruff format
 (commit 56ab45b failed CI), fixed in follow-up commit a08c62b, CI green.
+
+### 2026-04-20 (Track B — DEFER-001 sub-spec + smoke test)
+
+Scope: v0.5 GEX sub-spec. Land design decisions before writing any compute
+code.
+
+Smoke-test findings (`scripts/polygon_flatfiles_smoke.py`):
+- Polygon S3 credentials work against `files.massive.com` via
+  `pyarrow.fs.S3FileSystem`.
+- `us_options_opra/day_aggs_v1` starts 2014-06-02 (not 2014-01-02).
+- Schema: `ticker, volume, open, close, high, low, window_start, transactions`.
+  No OI, no Greeks, no IV — and Polygon publishes none historically.
+- Quotes feed starts 2022 only (too narrow for §5.3). Trades feed goes
+  back to 2014 but doesn't contain OI.
+- `.csv.gz` files are auto-decompressed by the S3 layer (content-encoding
+  gzip); readers must not re-gunzip.
+
+Decisions (all captured in `docs/GEX_SubSpec_v0.5.md`):
+- Fund Theta Data Standard ($80/mo): 8 years history, OI + Greeks + IV.
+  User picked Standard over Pro — accepted 2018-01-02 training start
+  instead of 2014. Pro upgrade path preserved.
+- Dealer convention: SpotGamma-canonical. Dealers short calls, long puts.
+- Coverage: SPX headline + SPY cross-check. ±15% strike band. DTE ≤ 90.
+- Emit both `gex_total` and `gex_ex_0dte`; HMM consumes the ex-0DTE series.
+- Use Theta Data's stored Greeks directly (local BS recompute only as fallback).
+- Validation gate: ρ ≥ 0.90 (levels) vs. UW live GEX over 2025-04→2026-04
+  overlap before HMM is allowed to consume the feature.
+- Cache strategy: per-session parquet under
+  `data/optionsr/gex/{raw,daily,series}/`.
+- Backfill budget: ~30 s/session × ~2,080 sessions ≈ 17.5 hours wall clock.
+- Disk plan: store daily aggregates on sandbox; raw contract-level rows
+  migrate to S3 once that's provisioned.
+
+Infra: Theta Terminal v3 jar staged at gitignored `vendor/ThetaTerminalv3.jar`;
+Java 21 confirmed in sandbox. Port 25503, base URL `http://127.0.0.1:25503`.
+Sub-spec §6 has exact launch + sanity-check commands.
+
+Gitignore footgun fixed: `vendor/` directory pattern was shadowing
+`!vendor/README.md` and `!vendor/.gitkeep` negations. Switched to
+`vendor/*` + explicit negations.
