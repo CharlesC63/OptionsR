@@ -64,7 +64,7 @@ import numpy as np
 import pandas as pd
 
 from optionsr.data.polygon import PolygonClient
-from optionsr.features.indicators import realized_vol
+from optionsr.features.indicators import realized_vol, rolling_percentile, rolling_tercile
 from optionsr.utils.calendar import sessions_between
 from optionsr.utils.logging import get_logger
 
@@ -87,8 +87,14 @@ class TupleAxesSpec:
     # Realized vol windows (trading days).
     rv_short_period: int = 9  # stand-in for VIX9D
     rv_long_period: int = 20  # annualized 20d realized vol
-    # Warmup for percentile ranks and log-return lookbacks.
-    lookback_days: int = 400  # calendar days of buffer before `start`
+    # §5.1 regime tuple inputs: 252-session rolling rank of VIX proxy and
+    # tercile of 10d change in RV_20d.
+    vix_pctile_window: int = 252
+    rv_trajectory_lookback: int = 10  # days between RV_20d samples
+    rv_trajectory_tercile_window: int = 252
+    # Warmup for percentile ranks and log-return lookbacks. 400 calendar
+    # days ≈ 275 trading days — enough buffer for a 252-session window.
+    lookback_days: int = 600  # calendar days of buffer before `start`
 
 
 class TupleAxesPipeline:
@@ -103,6 +109,11 @@ class TupleAxesPipeline:
       - spy_rv_20d              : annualized realized vol, 20-day window
       - hv_iv_premium_proxy     : (VIXY / 100) - spy_rv_20d
                                   (positive → market IV rich; negative → HV rich)
+      - vix_proxy_pctile_252    : 252-session trailing percentile of VIXY close
+                                  (§5.1 `vix_pctile_252` with VIXY proxy)
+      - rv_trajectory_10d       : spy_rv_20d_T - spy_rv_20d_{T-10}
+      - rv_trajectory_10d_tercile : tercile {0,1,2} of `rv_trajectory_10d`
+                                    over trailing 252 sessions
       - available_at            : UTC timestamp of session close
 
     The frame is NOT trimmed to `[start, end]` here — the parent `FeaturePipeline`
@@ -184,6 +195,22 @@ class TupleAxesPipeline:
         # spy_rv_20d. We expect this to be biased positive but directionally
         # informative around regime transitions.
         out["hv_iv_premium_proxy"] = (vixy_raw_close / 100.0) - out["spy_rv_20d"]
+
+        # §5.1 regime-tuple inputs — derived from the series already built.
+        # Use un-adjusted VIXY close for the percentile rank so on-screen
+        # levels match backtests (splits would re-scale the rank denominator
+        # and break comparability across backtest years).
+        out["vix_proxy_pctile_252"] = rolling_percentile(
+            vixy_raw_close, window=self.spec.vix_pctile_window
+        )
+        # Trajectory: 10-session change in 20-day realized vol — positive
+        # = expanding vol, negative = compressing — then bin into trailing
+        # 252-day terciles.
+        rv_traj = out["spy_rv_20d"] - out["spy_rv_20d"].shift(self.spec.rv_trajectory_lookback)
+        out["rv_trajectory_10d"] = rv_traj
+        out["rv_trajectory_10d_tercile"] = rolling_tercile(
+            rv_traj, window=self.spec.rv_trajectory_tercile_window
+        )
 
         # available_at is inherited from SPY's bar close (same calendar as
         # baseline features, so PIT assertion passes by construction).

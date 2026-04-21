@@ -1,0 +1,86 @@
+# Regime tuple axis thresholds (spec §5.2).
+#
+# LOCKED for v0. These are documented defaults, not tuned parameters. Changing
+# them requires a hypothesis-workflow entry per §3.2.1 of the Redesign Plan —
+# tuning thresholds on the same data used to backtest conditional signal
+# performance is the p-hacking path the classifier paper warns against.
+#
+# The source of truth for the thresholds is `src/optionsr/regime/axes.py`;
+# this config duplicates the values so ops dashboards and audit logs can
+# reference a stable file path. Unit test
+# `test_required_features_list_is_complete` pins that the code and this file
+# stay in sync.
+#
+# Proxy note (D-006): we run on VIXY close (`vix_proxy_close`) and VIXY/VIXM
+# ratio because the Polygon Stocks tier blocks raw VIX/VX indices. Threshold
+# bands may need recalibration for the proxies; any recalibration will be
+# filed as a separate DECISION entry against this version.
+
+version: v0
+source_spec: docs/RegimeAgent_Spec_v1.1.md
+spec_section: "§5.2"
+
+axes:
+  vol_level:
+    # Percentile of trailing-252-session VIX (proxy: VIXY close unadjusted).
+    # Boundaries are inclusive-of-lower:
+    #   p < 0.20                    → LOW
+    #   0.20 ≤ p < 0.60             → MID
+    #   0.60 ≤ p < 0.90             → HIGH
+    #   p ≥ 0.90                    → STRESS
+    feature: vix_proxy_pctile_252
+    states:
+      LOW:
+        range: "[0.00, 0.20)"
+      MID:
+        range: "[0.20, 0.60)"
+      HIGH:
+        range: "[0.60, 0.90)"
+      STRESS:
+        range: "[0.90, 1.00]"
+
+  term_structure:
+    # Ratio of VIXY (short-term) / VIXM (mid-term), un-adjusted close.
+    #   r < 0.97                    → CONTANGO    (normal vol curve)
+    #   0.97 ≤ r < 1.00             → FLAT
+    #   r ≥ 1.00                    → BACKWARDATION (stress)
+    feature: vix_term_ratio
+    states:
+      CONTANGO:
+        range: "(-∞, 0.97)"
+      FLAT:
+        range: "[0.97, 1.00)"
+      BACKWARDATION:
+        range: "[1.00, +∞)"
+
+  trajectory:
+    # Tercile of trailing-252-session distribution of Δ(RV_20d over 10 sessions).
+    # Bin 0 → COMPRESSING (vol falling), 1 → STABLE, 2 → EXPANDING.
+    feature: rv_trajectory_10d_tercile
+    trajectory_lookback_days: 10
+    tercile_window: 252
+    states:
+      COMPRESSING:
+        bin: 0
+      STABLE:
+        bin: 1
+      EXPANDING:
+        bin: 2
+
+  trend:
+    # Combination of SPY EMA(20) vs EMA(50) and the 5-session log slope of
+    # EMA(20). Both up → UP, both down → DOWN, else → SIDEWAYS.
+    features:
+      - spy_ema20
+      - spy_ema50
+      - spy_ema20_slope
+    ema_fast_period: 20
+    ema_slow_period: 50
+    slope_lookback_days: 5
+    states:
+      UP:
+        rule: "ema20 > ema50 AND slope > 0"
+      DOWN:
+        rule: "NOT (ema20 > ema50) AND NOT (slope > 0)"
+      SIDEWAYS:
+        rule: "all other combinations"

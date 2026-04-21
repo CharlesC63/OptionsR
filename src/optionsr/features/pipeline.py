@@ -17,6 +17,15 @@ For the baseline ZNTH classifier (§5.4), we need:
   - ADX(14) on SPY daily
   - RSI(2) on SPY daily
 
+For the regime tuple trend axis (§5.1) we also compute on SPY daily:
+  - spy_ema20 — 20-session EMA of close
+  - spy_ema50 — 50-session EMA of close
+  - spy_ema20_slope — ln(spy_ema20_T / spy_ema20_{T-5})
+
+(Spec §5.1 names these `spx_ema*`; we use SPY throughout because the Polygon
+Stocks tier blocks SPX index aggregates. SPY/SPX daily EMA crossings are
+identical up to a scalar — the trend axis is sign-only, so the proxy is exact.)
+
 For the HMM and tuple axes (later sprints) we'll extend this frame with
 SPX/VIX/VIX9D/VVIX/VIX-futures/GEX features — same contract, same availability
 discipline.
@@ -28,11 +37,12 @@ from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 from optionsr.data.polygon import PolygonClient
 from optionsr.features.gex import GEXPipelineConfig, build_gex_series
-from optionsr.features.indicators import adx, rsi, sma
+from optionsr.features.indicators import adx, ema, rsi, sma
 from optionsr.features.tuple_axes import TupleAxesPipeline, TupleAxesSpec
 from optionsr.utils.calendar import sessions_between
 from optionsr.utils.logging import get_logger
@@ -46,6 +56,7 @@ class FeatureFrameSpec:
 
     v0 (baseline, §5.4): SPY OHLC + SMA(200) + ADX(14) + RSI(2).
     v0.5 (tuple axes, §5.3 proxy): VIXY / VXZ ratio + realized vol + HV/IV.
+    v0.5 (§5.1 trend axis): SPY EMA(20), EMA(50), EMA(20) 5-day log slope.
     """
 
     start: date
@@ -54,6 +65,9 @@ class FeatureFrameSpec:
     adx_period: int = 14
     rsi_period: int = 2
     sma_period: int = 200
+    ema_fast_period: int = 20  # §5.1 `spx_ema20`
+    ema_slow_period: int = 50  # §5.1 `spx_ema50`
+    ema_slope_lookback: int = 5  # §5.1 `spx_ema20_slope` = ln(ema20_T / ema20_{T-5})
     # Tuple-axes toggle. Off by default so §5.4 baseline-only runs stay cheap.
     include_tuple_axes: bool = False
     # In-house dealer GEX toggle (Theta Terminal required). Off by default —
@@ -138,6 +152,16 @@ class FeaturePipeline:
         out["spy_sma_200"] = sma(close, self.spec.sma_period)
         out["adx_14"] = adx(high, low, close, self.spec.adx_period)
         out["rsi_2"] = rsi(close, self.spec.rsi_period)
+
+        # §5.1 trend-axis inputs — SPY EMA(20), EMA(50), and 5-session log
+        # slope of EMA(20). Slope is NaN until the EMA(20) warmup completes
+        # AND there are `ema_slope_lookback` prior EMA(20) values.
+        ema_fast = ema(close, self.spec.ema_fast_period)
+        ema_slow = ema(close, self.spec.ema_slow_period)
+        out["spy_ema20"] = ema_fast
+        out["spy_ema50"] = ema_slow
+        out["spy_ema20_slope"] = np.log(ema_fast / ema_fast.shift(self.spec.ema_slope_lookback))
+
         out["available_at"] = df["available_at"]
 
         # Trim to requested window now that indicators are computed.

@@ -88,6 +88,71 @@ def realized_vol(
     return np.sqrt(var * trading_days_per_year)
 
 
+def rolling_percentile(series: pd.Series, window: int) -> pd.Series:
+    """Trailing-window percentile rank of the current value.
+
+    For each row T, returns the fraction of values in `series[T-window+1..T]`
+    (inclusive, length `window`) that are strictly less than `series[T]`, plus
+    half the number equal to it, divided by `window`. This is the standard
+    "average" tiebreak rank normalised to [0, 1].
+
+    Point-in-time: each row uses only values at or before its own timestamp.
+    No lookahead. NaN for the first `window - 1` rows.
+
+    Used by §5.1 `vix_pctile_252` (window=252 sessions ≈ 1 trading year).
+    """
+    if window < 2:
+        raise ValueError(f"window must be >= 2, got {window}")
+
+    def _pctile_of_last(window_vals: np.ndarray) -> float:
+        # Exclude the current observation from the "rank" set? No — spec says
+        # rank among the whole trailing window, so include it.
+        last = window_vals[-1]
+        if np.isnan(last):
+            return np.nan
+        # Denominator is `window`; if there are NaNs inside the window, we
+        # skip them but don't shrink the denominator — an unfilled window is
+        # still NaN-free at the warmup boundary thanks to min_periods=window.
+        finite = window_vals[~np.isnan(window_vals)]
+        less = float(np.sum(finite < last))
+        equal = float(np.sum(finite == last))
+        return (less + 0.5 * equal) / float(len(finite))
+
+    return series.rolling(window=window, min_periods=window).apply(_pctile_of_last, raw=True)
+
+
+def rolling_tercile(series: pd.Series, window: int) -> pd.Series:
+    """Trailing-window tercile bin {0, 1, 2} of the current value.
+
+    For each row T, the value at T is placed into one of three equal-count bins
+    based on its rank in the trailing `series[T-window+1..T]` distribution:
+      - 0 → bottom third (lowest values)
+      - 1 → middle third
+      - 2 → top third (highest values)
+
+    Uses percentile rank with average tiebreak (same as `rolling_percentile`):
+      - pctile < 1/3              → 0
+      - 1/3  <= pctile < 2/3      → 1
+      - pctile >= 2/3             → 2
+
+    Point-in-time: each row uses only values at or before its own timestamp.
+    NaN for the first `window - 1` rows, and NaN wherever the underlying
+    `series` value is NaN. Returned dtype is ``float64`` so NaN can coexist
+    with {0.0, 1.0, 2.0}; cast to `Int64` at the callsite if needed.
+
+    Used by §5.1 `rv_trajectory_10d_tercile` (window=252 sessions).
+    """
+    if window < 3:
+        raise ValueError(f"window must be >= 3 for tercile, got {window}")
+    pctile = rolling_percentile(series, window)
+    out = pd.Series(np.nan, index=series.index, dtype="float64")
+    out[pctile < 1.0 / 3.0] = 0.0
+    out[(pctile >= 1.0 / 3.0) & (pctile < 2.0 / 3.0)] = 1.0
+    out[pctile >= 2.0 / 3.0] = 2.0
+    # Where pctile is NaN (warmup or underlying NaN), out stays NaN.
+    return out
+
+
 def _true_range(high: pd.Series, low: pd.Series, close: pd.Series) -> pd.Series:
     """True Range = max(H-L, |H-prev_close|, |L-prev_close|)."""
     prev_close = close.shift(1)

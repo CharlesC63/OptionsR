@@ -18,7 +18,15 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from optionsr.features.indicators import adx, ema, realized_vol, rsi, sma
+from optionsr.features.indicators import (
+    adx,
+    ema,
+    realized_vol,
+    rolling_percentile,
+    rolling_tercile,
+    rsi,
+    sma,
+)
 
 
 @pytest.fixture
@@ -203,3 +211,121 @@ def test_realized_vol_invalid_period(idx: pd.DatetimeIndex) -> None:
     s = pd.Series(np.arange(60.0), index=idx)
     with pytest.raises(ValueError):
         realized_vol(s, period=1)
+
+
+# -------- Rolling percentile / tercile --------
+
+
+def test_rolling_percentile_warmup(idx: pd.DatetimeIndex) -> None:
+    s = pd.Series(np.arange(1.0, 61.0), index=idx)
+    out = rolling_percentile(s, window=5)
+    # First window-1 rows are NaN (min_periods=window).
+    assert out.iloc[:4].isna().all()
+    assert not out.iloc[4:].isna().any()
+
+
+def test_rolling_percentile_monotonic_increasing_is_top_rank() -> None:
+    """On a strictly increasing series, the last value is always the max.
+
+    With average tiebreak: (window-1 strictly-less + 0.5 self-tie) / window,
+    which for window=5 gives 4.5/5 = 0.9.
+    """
+    idx = pd.date_range("2024-01-02", periods=20, freq="B")
+    s = pd.Series(np.arange(1.0, 21.0), index=idx)
+    out = rolling_percentile(s, window=5).dropna()
+    # For [k-4, k-3, k-2, k-1, k] the last value is the max: 4 strictly-less
+    # values + 0.5 self-tie -> (4 + 0.5)/5 = 0.9.
+    assert np.allclose(out.values, 0.9)
+
+
+def test_rolling_percentile_monotonic_decreasing_is_bottom_rank() -> None:
+    idx = pd.date_range("2024-01-02", periods=20, freq="B")
+    s = pd.Series(np.arange(20.0, 0.0, -1.0), index=idx)
+    out = rolling_percentile(s, window=5).dropna()
+    # Last value is always the min → 0 strictly-less + 1 self tie / 5 = 0.1.
+    assert np.allclose(out.values, 0.1)
+
+
+def test_rolling_percentile_flat_series_is_half() -> None:
+    """All ties -> rank = (0 + n * 0.5)/n = 0.5."""
+    idx = pd.date_range("2024-01-02", periods=20, freq="B")
+    s = pd.Series([100.0] * 20, index=idx)
+    out = rolling_percentile(s, window=5).dropna()
+    assert np.allclose(out.values, 0.5)
+
+
+def test_rolling_percentile_no_lookahead() -> None:
+    """Percentile at row T must not change when future rows are mutated."""
+    idx = pd.date_range("2024-01-02", periods=30, freq="B")
+    rng = np.random.default_rng(42)
+    s = pd.Series(rng.standard_normal(30), index=idx)
+    out_full = rolling_percentile(s, window=10)
+    # Corrupt future rows beyond position 15.
+    s_corrupt = s.copy()
+    s_corrupt.iloc[16:] = 1e9
+    out_corrupt = rolling_percentile(s_corrupt, window=10)
+    # Rows 9..15 should match bit-for-bit.
+    pd.testing.assert_series_equal(out_full.iloc[:16], out_corrupt.iloc[:16])
+
+
+def test_rolling_percentile_invalid_window() -> None:
+    s = pd.Series([1.0, 2.0, 3.0])
+    with pytest.raises(ValueError):
+        rolling_percentile(s, window=1)
+
+
+def test_rolling_tercile_partitions_evenly() -> None:
+    """On a uniform ramp, terciles split roughly equally across the window."""
+    idx = pd.date_range("2024-01-02", periods=30, freq="B")
+    s = pd.Series(np.arange(1.0, 31.0), index=idx)
+    out = rolling_tercile(s, window=9).dropna()
+    # Each filled row's value is the trailing-window max (ramp), so tercile
+    # is always top (2).
+    assert np.all(out.values == 2.0)
+
+
+def test_rolling_tercile_known_values() -> None:
+    """Pin tercile outputs for a hand-built window."""
+    # 9 values: 1..9. At position 8, full window is [1..9].
+    # pctile of 9 = (8 + 0.5)/9 ≈ 0.944 → tercile 2.
+    # pctile of 5 = (4 + 0.5)/9 = 0.5   → tercile 1.
+    # pctile of 1 = (0 + 0.5)/9 ≈ 0.056 → tercile 0.
+    idx = pd.date_range("2024-01-02", periods=9, freq="B")
+    s = pd.Series([1, 2, 3, 4, 5, 6, 7, 8, 9], index=idx, dtype="float64")
+    out = rolling_tercile(s, window=9)
+    assert out.iloc[8] == 2.0
+    # Build a second series ending in 5 for the middle-bin case.
+    s2 = pd.Series([1, 2, 3, 4, 6, 7, 8, 9, 5], index=idx, dtype="float64")
+    out2 = rolling_tercile(s2, window=9)
+    assert out2.iloc[8] == 1.0
+    # And a third ending in 1 for the bottom bin.
+    s3 = pd.Series([2, 3, 4, 5, 6, 7, 8, 9, 1], index=idx, dtype="float64")
+    out3 = rolling_tercile(s3, window=9)
+    assert out3.iloc[8] == 0.0
+
+
+def test_rolling_tercile_no_lookahead() -> None:
+    idx = pd.date_range("2024-01-02", periods=30, freq="B")
+    rng = np.random.default_rng(7)
+    s = pd.Series(rng.standard_normal(30), index=idx)
+    out_full = rolling_tercile(s, window=10)
+    s_corrupt = s.copy()
+    s_corrupt.iloc[16:] = 1e9
+    out_corrupt = rolling_tercile(s_corrupt, window=10)
+    pd.testing.assert_series_equal(out_full.iloc[:16], out_corrupt.iloc[:16])
+
+
+def test_rolling_tercile_invalid_window() -> None:
+    s = pd.Series([1.0, 2.0, 3.0, 4.0])
+    with pytest.raises(ValueError):
+        rolling_tercile(s, window=2)
+
+
+def test_rolling_tercile_propagates_nan() -> None:
+    """Tercile is NaN wherever the underlying series is NaN (at filled rows)."""
+    idx = pd.date_range("2024-01-02", periods=15, freq="B")
+    s = pd.Series(np.arange(1.0, 16.0), index=idx)
+    s.iloc[10] = np.nan
+    out = rolling_tercile(s, window=5)
+    # Row 10 should be NaN since its own value is NaN.
+    assert np.isnan(out.iloc[10])

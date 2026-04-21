@@ -229,10 +229,15 @@ def test_feature_pipeline_integration_with_tuple_axes(
     assert (diff.abs() <= 60).all()
 
 
-def test_feature_pipeline_without_tuple_axes_is_unchanged(
+def test_feature_pipeline_without_tuple_axes_has_only_baseline(
     fake_polygon: FakePolygonClient,
 ) -> None:
-    """include_tuple_axes=False must produce identical frame to pre-v0.5 code."""
+    """include_tuple_axes=False must NOT pull in any tuple-axes columns.
+
+    The baseline frame now also carries §5.1 trend-axis SPY EMAs
+    (spy_ema20 / spy_ema50 / spy_ema20_slope). These are SPY-only and do
+    not require the tuple-axes pipeline — they belong to baseline.
+    """
     long_spy = _build_synthetic_series(
         start=date(2012, 1, 1), end=date(2014, 6, 1), seed=1, base=400.0
     )
@@ -245,6 +250,14 @@ def test_feature_pipeline_without_tuple_axes_is_unchanged(
     )
     frame = FeaturePipeline(polygon=fake, spec=spec).build()  # type: ignore[arg-type]
 
-    # Only baseline columns.
-    baseline_cols = {"spy_close", "spy_sma_200", "adx_14", "rsi_2", "available_at"}
+    baseline_cols = {
+        "spy_close",
+        "spy_sma_200",
+        "adx_14",
+        "rsi_2",
+        "spy_ema20",
+        "spy_ema50",
+        "spy_ema20_slope",
+        "available_at",
+    }
     assert set(frame.columns) == baseline_cols

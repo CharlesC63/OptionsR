@@ -1,6 +1,6 @@
 # PROGRESS — OptionsR
 
-Updated: 2026-04-20 21:15 ET
+Updated: 2026-04-20 22:30 ET
 
 ## Current sprint
 
@@ -50,10 +50,11 @@ Updated: 2026-04-20 21:15 ET
 - [x] **ThetaTimestamp coercion fix 2026-04-20** (commit 7e1e9ef): `sessions_between()` returns `pd.Timestamp` but the cache keys on `date`; added `_as_date()` coercion to avoid 0-hit misses. 1 new regression test.
 - [x] **Short-window GEX backfill 2026-04-20**: 575/575 sessions 2024-01-02 → 2026-04-17 cached in 29.7 min (3.1 s/session, vs sub-spec's 30 s/session estimate — ~10x faster). Full 2018→present extrapolates to ~1.8 h.
 - [x] **HMM × GEX retrain (short window) 2026-04-20**: 3-dim fit converges cleanly on 574 obs sessions with stay probs [0.964, 0.955, 0.964]; persistence gate (§7.6) passes median 19 / p90 48; one-bar lookahead gate (§7.2) passes with 1.0 agreement. GEX channel shows monotonic separation across regimes: LOW_VOL μ=−0.566, MID_VOL μ=+0.207, HIGH_VOL_STRESS μ=+0.934 (z-scored). Semantic label agreement 2-dim vs 3-dim: 95.8%. GEX adds signal without reshuffling regimes. Details in `docs/hmm_gex_retrain_v0.5.md`. Required a winsorization guard (`gex_winsor_q=0.005` default) to tame a single Theta data glitch on 2024-07-03 (SPX 5550 CALL reported γ=6.5, ~1000× normal); added 2 unit tests for the winsorization path.
+- [x] **§5 Regime labeling pipeline v0 landed 2026-04-20**: four-axis tuple (`vol_level` / `term_structure` / `trajectory` / `trend`) derived per §5.2, joined with HMM filtered posterior, stamped `label_type="filtered"` (§7.1 Gate 1 invariant enforced in code). New module `optionsr/regime/labeling.py`. New features: SPY `ema20` / `ema50` / `ema20_slope` (baseline), `vix_proxy_pctile_252` and `rv_trajectory_10d_tercile` (tuple axes), rolling-percentile / rolling-tercile helpers in `indicators.py`. Threshold bands locked in `configs/regime.yaml` (duplicated from code for audit). Test counts: 65 new (27 indicator + 41 axes + 9 labeling, plus 4 lookahead-gate tests for the rolling helpers), bringing repo total to **193 passing**. ruff + mypy strict clean. Writeup: `docs/regime_labeling_v0.md`.
 
 ## In progress
 
-- [ ] **Regime labeling pipeline (§5)**: deterministic four-axis tuple (`vol_level`, `term_structure`, `trajectory`, `trend`) derived from features, joined with HMM filtered posterior, written as session-indexed parquet with `label_type: "filtered"` stamping. Decision D-006 (see `docs/DECISIONS.md`) sets scope: ship on the short-window HMM; full-history backfill deferred as a later re-run. Sub-tasks tracked in todo list.
+- [ ] **Regime labeling CLI + end-to-end batch run** — wire `RegimeLabelingPipeline` into `python -m optionsr.regime.label` with parquet output; then run against the short-window (2024-01 → 2026-04) feature frame to produce the first real label parquet for dashboarding / Signal-Agent consumption.
 - [ ] **Full-history GEX backfill (2018→present)** — deferred per D-006. ~2085 sessions, ~1.8 h given measured 3.1 s/session. Unblocks Gate 3 (rolling CPCV) and spec-canonical Gate 4b. Cache is idempotent so re-running the retrain on top is cheap.
 
 ## Next up (in order)
