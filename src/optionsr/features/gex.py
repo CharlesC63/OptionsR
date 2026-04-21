@@ -33,6 +33,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import date
+from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 import numpy as np
@@ -298,39 +299,133 @@ def compute_session_gex(
     return compute_dealer_gex(merged, session_date=session_date, config=cfg)
 
 
+# ---------------------------------------------------------------------------
+# per-session parquet cache
+# ---------------------------------------------------------------------------
+
+_CACHE_ROW_COLS = (
+    "session_date",
+    "underlying",
+    "spot",
+    "n_contracts_total",
+    "n_contracts_in_scope",
+    "gex_total",
+    "gex_ex_0dte",
+    "gex_call",
+    "gex_put",
+)
+
+
+def _cache_subdir(cache_dir: Path, cfg: GEXPipelineConfig) -> Path:
+    """Return a cache subdir keyed by (underlying, strike_band, max_dte).
+
+    Different config values produce different GEX numbers, so they must not
+    collide in the cache. Directory layout:
+
+        {cache_dir}/{underlying}/{strike_band_pct}_{max_dte_days}/
+
+    Example: ``data/optionsr/gex/daily/SPX/0.15_90/``.
+    """
+    key = f"{cfg.strike_band_pct:.4f}_{cfg.max_dte_days}"
+    return cache_dir / cfg.underlying / key
+
+
+def _cache_path(cache_dir: Path, cfg: GEXPipelineConfig, session: date) -> Path:
+    """Path to the single-row parquet for one cached session."""
+    return _cache_subdir(cache_dir, cfg) / f"{session.isoformat()}.parquet"
+
+
+def _read_cached_session(
+    cache_dir: Path, cfg: GEXPipelineConfig, session: date
+) -> dict[str, float | int | str | date] | None:
+    """Load a cached row if present; return None on miss or read failure."""
+    path = _cache_path(cache_dir, cfg, session)
+    if not path.exists():
+        return None
+    try:
+        raw = pd.read_parquet(path).iloc[0].to_dict()
+    except Exception as exc:  # pragma: no cover - defensive
+        log.warning("GEX cache read failed for %s (%s); will refetch", path, exc)
+        return None
+    row: dict[str, float | int | str | date] = dict(raw)
+    # Normalize session_date back to datetime.date (parquet may store Timestamp).
+    sd = row.get("session_date")
+    if isinstance(sd, pd.Timestamp):
+        row["session_date"] = sd.date()
+    elif isinstance(sd, str):
+        row["session_date"] = date.fromisoformat(sd[:10])
+    return row
+
+
+def _write_cached_session(
+    cache_dir: Path,
+    cfg: GEXPipelineConfig,
+    row: dict[str, float | int | str | date],
+) -> None:
+    """Persist a session row to the cache. Best-effort: log on failure."""
+    sd = row["session_date"]
+    assert isinstance(sd, date)
+    path = _cache_path(cache_dir, cfg, sd)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        pd.DataFrame([row]).to_parquet(path, index=False)
+    except Exception as exc:  # pragma: no cover - defensive
+        log.warning("GEX cache write failed for %s: %s", path, exc)
+
+
 def build_gex_series(
     client: ThetaClient,
     sessions: list[date],
     config: GEXPipelineConfig | None = None,
+    cache_dir: Path | str | None = None,
 ) -> pd.DataFrame:
     """Build a session-indexed GEX frame across ``sessions``.
 
     One row per session. Failures on individual sessions are logged and
     skipped; the caller can detect gaps via the returned index.
+
+    Args:
+        client: A connected :class:`ThetaClient` (used for cache misses only).
+        sessions: Session dates to build GEX for.
+        config: Filter/aggregation config. Defaults to
+            :class:`GEXPipelineConfig`.
+        cache_dir: If set, enables a per-session parquet cache under
+            ``{cache_dir}/{underlying}/{band}_{dte}/{session}.parquet``.
+            Hits are served from disk (no Theta call); misses call Theta
+            and write-through. Recommended default:
+            ``Path("data/optionsr/gex/daily")``.
     """
     cfg = config or GEXPipelineConfig()
     rows: list[dict[str, float | int | str | date]] = []
+    cache_root: Path | None = Path(cache_dir) if cache_dir is not None else None
+    n_hit = 0
+    n_miss = 0
     for s in sessions:
+        if cache_root is not None:
+            cached = _read_cached_session(cache_root, cfg, s)
+            if cached is not None:
+                rows.append(cached)
+                n_hit += 1
+                continue
         try:
             result = compute_session_gex(client, s, cfg)
-            rows.append(result.to_row())
+            row = result.to_row()
+            rows.append(row)
+            n_miss += 1
+            if cache_root is not None:
+                _write_cached_session(cache_root, cfg, row)
         except Exception as exc:
             log.warning("GEX compute failed for %s: %s", s.isoformat(), exc)
             continue
-    if not rows:
-        return pd.DataFrame(
-            columns=[
-                "session_date",
-                "underlying",
-                "spot",
-                "n_contracts_total",
-                "n_contracts_in_scope",
-                "gex_total",
-                "gex_ex_0dte",
-                "gex_call",
-                "gex_put",
-            ]
+    if cache_root is not None:
+        log.info(
+            "GEX series cache: %d hits / %d misses across %d sessions",
+            n_hit,
+            n_miss,
+            len(sessions),
         )
+    if not rows:
+        return pd.DataFrame(columns=list(_CACHE_ROW_COLS))
     df = pd.DataFrame(rows).sort_values("session_date").reset_index(drop=True)
     return df
 

@@ -19,7 +19,9 @@ import pandas as pd
 import pytest
 
 from optionsr.features.gex import (
+    DealerGEXResult,
     GEXPipelineConfig,
+    build_gex_series,
     compute_dealer_gex,
     merge_greeks_oi,
 )
@@ -372,3 +374,120 @@ def _flatten(payload: dict) -> pd.DataFrame:  # type: ignore[type-arg]
         for d in entry.get("data", []) or []:
             rows.append({**c, **d})
     return pd.DataFrame(rows)
+
+
+# ---------------------------------------------------------------------------
+# per-session parquet cache (build_gex_series)
+# ---------------------------------------------------------------------------
+
+
+class _FakeTheta:
+    """Minimal stand-in for ThetaClient; counts calls, returns empty frames.
+
+    build_gex_series only uses the client inside compute_session_gex, which
+    we shim with a monkeypatch in these tests. The fake is passed by
+    reference so tests can still type-check the build_gex_series signature.
+    """
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+
+def _fake_result(session: date) -> DealerGEXResult:
+    """Fabricate a DealerGEXResult for one session."""
+    # Deterministic-but-arbitrary values keyed off the date so hits vs misses
+    # are visible if we regenerate.
+    k = session.toordinal() % 1000
+    return DealerGEXResult(
+        session_date=session,
+        underlying="SPX",
+        spot=5000.0 + k,
+        n_contracts_total=1000 + k,
+        n_contracts_in_scope=500 + k,
+        gex_total=-1e12 + k * 1e9,
+        gex_ex_0dte=-8e11 + k * 1e9,
+        gex_call=-2e12 + k * 1e9,
+        gex_put=1e12 + k * 1e9,
+        top_gamma_walls=[],
+    )
+
+
+def test_cache_roundtrip_hit_miss(monkeypatch, tmp_path):
+    """First call fills cache (miss); second call is a pure hit (no Theta)."""
+    from optionsr.features import gex as gex_mod
+
+    fake = _FakeTheta()
+
+    def _shim(client, session, cfg):  # type: ignore[no-untyped-def]
+        fake.calls += 1
+        return _fake_result(session)
+
+    monkeypatch.setattr(gex_mod, "compute_session_gex", _shim)
+
+    sessions = [date(2025, 4, 1), date(2025, 4, 2), date(2025, 4, 3)]
+    cfg = GEXPipelineConfig()
+
+    # First run: 3 misses.
+    df1 = build_gex_series(fake, sessions, cfg, cache_dir=tmp_path)
+    assert len(df1) == 3
+    assert fake.calls == 3
+
+    # Second run with same inputs: 0 additional Theta calls.
+    df2 = build_gex_series(fake, sessions, cfg, cache_dir=tmp_path)
+    assert len(df2) == 3
+    assert fake.calls == 3  # still 3 — all hits
+
+    # Row payloads match across runs (byte-exact numeric columns).
+    for col in ("spot", "gex_total", "gex_ex_0dte", "gex_call", "gex_put"):
+        assert (df1[col].values == df2[col].values).all(), col
+
+
+def test_cache_key_splits_on_config(monkeypatch, tmp_path):
+    """Different (band, dte) configs must write to different cache subdirs."""
+    from optionsr.features import gex as gex_mod
+
+    fake = _FakeTheta()
+
+    def _shim(client, session, cfg):  # type: ignore[no-untyped-def]
+        fake.calls += 1
+        return _fake_result(session)
+
+    monkeypatch.setattr(gex_mod, "compute_session_gex", _shim)
+
+    sessions = [date(2025, 4, 1)]
+    cfg_a = GEXPipelineConfig(strike_band_pct=0.15, max_dte_days=90)
+    cfg_b = GEXPipelineConfig(strike_band_pct=0.05, max_dte_days=45)
+
+    build_gex_series(fake, sessions, cfg_a, cache_dir=tmp_path)
+    assert fake.calls == 1
+    # Different config → cache miss even though the session is the same.
+    build_gex_series(fake, sessions, cfg_b, cache_dir=tmp_path)
+    assert fake.calls == 2
+    # Same config as (a) again → hit, no new call.
+    build_gex_series(fake, sessions, cfg_a, cache_dir=tmp_path)
+    assert fake.calls == 2
+
+    # Expect two distinct subdirs.
+    subdirs = sorted(p.name for p in (tmp_path / "SPX").iterdir() if p.is_dir())
+    assert subdirs == ["0.0500_45", "0.1500_90"]
+
+
+def test_cache_disabled_by_default(monkeypatch, tmp_path):
+    """Passing cache_dir=None preserves the old Theta-every-time behavior."""
+    from optionsr.features import gex as gex_mod
+
+    fake = _FakeTheta()
+
+    def _shim(client, session, cfg):  # type: ignore[no-untyped-def]
+        fake.calls += 1
+        return _fake_result(session)
+
+    monkeypatch.setattr(gex_mod, "compute_session_gex", _shim)
+
+    sessions = [date(2025, 4, 1), date(2025, 4, 2)]
+    build_gex_series(fake, sessions, cache_dir=None)
+    build_gex_series(fake, sessions, cache_dir=None)
+    # Four total Theta calls — no cache was consulted.
+    assert fake.calls == 4
+    # No files under tmp_path — cache was never touched.
+    assert not any(tmp_path.iterdir())

@@ -61,6 +61,9 @@ class FeatureFrameSpec:
     # from the sub-spec to have passed. See docs/GEX_SubSpec_v0.5.md.
     include_gex: bool = False
     gex_underlying: str = "SPX"
+    # Per-session parquet cache root. Default matches sub-spec layout.
+    # Set to None to disable caching (fetches Theta every session).
+    gex_cache_dir: Path | None = Path("data/optionsr/gex/daily")
 
 
 class FeaturePipeline:
@@ -174,7 +177,7 @@ class FeaturePipeline:
         sessions = sessions_between(self.spec.start, self.spec.end)
         cfg = GEXPipelineConfig(underlying=self.spec.gex_underlying)  # type: ignore[arg-type]
         with ThetaClient() as theta:
-            raw = build_gex_series(theta, sessions, cfg)
+            raw = build_gex_series(theta, sessions, cfg, cache_dir=self.spec.gex_cache_dir)
         if raw.empty:
             return pd.DataFrame(columns=["gex_ex_0dte", "gex_total", "gex_call", "gex_put"])
         out = raw.copy()
