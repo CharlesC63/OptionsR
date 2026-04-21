@@ -342,6 +342,7 @@ def build_observation_frame(
     include_gex: bool = False,
     gex_source_col: str = "gex_ex_0dte",
     gex_z_window: int | None = None,
+    gex_winsor_q: float | None = 0.005,
 ) -> pd.DataFrame:
     """Derive HMM observation columns from a feature frame.
 
@@ -353,11 +354,24 @@ def build_observation_frame(
     NaN and is dropped. ``rv_20d_log = ln(max(spy_rv_20d, 1e-8))``.
 
     When ``include_gex=True``, ``features`` must also carry ``gex_source_col``
-    (default ``gex_ex_0dte``). The GEX channel is z-scored (mean 0, std 1)
-    across the window to put it on a scale comparable to ``log_ret`` and
-    ``rv_20d_log``. If ``gex_z_window`` is None (default), z-scoring uses the
-    full window; set to an integer ``k`` for rolling ``k``-session z-score
-    (useful for out-of-sample inference).
+    (default ``gex_ex_0dte``). The GEX channel is optionally winsorized and
+    then z-scored (mean 0, std 1) to put it on a scale comparable to
+    ``log_ret`` and ``rv_20d_log``.
+
+    ``gex_z_window``
+        If None (default), z-scoring uses full-window mean/std. If an
+        integer ``k``, uses rolling ``k``-session statistics (useful for
+        out-of-sample inference that must not peek at the future).
+
+    ``gex_winsor_q``
+        Symmetric quantile for winsorization **before** z-scoring. Default
+        0.005 clips the bottom/top 0.5% of GEX values to the 0.5th/99.5th
+        percentile respectively. This guards against single-session Theta
+        data glitches (occasional absurd gamma values on illiquid contracts)
+        without meaningfully distorting the regime signal. Set to None to
+        disable. Winsorization is applied to the raw GEX series before the
+        mean/std are computed, so a single glitch does not contaminate the
+        standardized channel.
 
     Rows where any observation column is NaN are dropped. For ``include_gex``
     this means pre-GEX history (pre-2018 for SPX Standard) is dropped.
@@ -374,6 +388,13 @@ def build_observation_frame(
                 f"build_observation_frame(include_gex=True) requires '{gex_source_col}' column"
             )
         gex = pd.to_numeric(features[gex_source_col], errors="coerce")
+        if gex_winsor_q is not None:
+            if not (0.0 <= gex_winsor_q < 0.5):
+                raise ValueError(f"gex_winsor_q must be in [0, 0.5); got {gex_winsor_q}")
+            if gex_winsor_q > 0.0:
+                lo = gex.quantile(gex_winsor_q)
+                hi = gex.quantile(1.0 - gex_winsor_q)
+                gex = gex.clip(lower=lo, upper=hi)
         if gex_z_window is None:
             mu = gex.mean()
             sigma = gex.std(ddof=0)

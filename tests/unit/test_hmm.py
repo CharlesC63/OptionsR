@@ -349,6 +349,59 @@ def test_build_observation_frame_include_gex_adds_z_column() -> None:
     assert obs.index[0] == features.index[1]
 
 
+def test_build_observation_frame_gex_winsor_tames_extreme_outlier() -> None:
+    """Default winsorization caps a single extreme GEX outlier so the
+    z-scored channel stays in a sane range (not dozens of std-devs).
+
+    Without winsorization, a single Theta data glitch (absurd gamma) can
+    push the z-score for that session past |z| = 20 and crush the rest
+    of the distribution near zero. The winsor step clips at the
+    0.5th/99.5th percentile before computing mean/std.
+    """
+    idx = pd.date_range("2024-01-01", periods=300, freq="B")
+    rng = np.random.default_rng(7)
+    gex = 1e12 + rng.normal(0, 3e11, size=len(idx))
+    gex[150] = -5e14  # simulate the 2024-07-03-style glitch
+    features = pd.DataFrame(
+        {
+            "spy_close": 400.0 + np.cumsum(rng.normal(0, 0.5, size=len(idx))),
+            "spy_rv_20d": 0.15 + rng.normal(0, 0.01, size=len(idx)).clip(-0.05, 0.05),
+            "gex_ex_0dte": gex,
+        },
+        index=idx,
+    )
+    # Default winsorization on.
+    obs_winsor = build_observation_frame(features, include_gex=True)
+    # Winsorization off.
+    obs_raw = build_observation_frame(features, include_gex=True, gex_winsor_q=None)
+
+    z_winsor = obs_winsor[GEX_OBS_COL]
+    z_raw = obs_raw[GEX_OBS_COL]
+
+    # Without winsorization the glitch's z-score is extreme.
+    assert z_raw.abs().max() > 10.0
+    # With default winsorization the glitch is clipped into a sane range.
+    assert z_winsor.abs().max() < 5.0
+    # Winsorized z-score should still be ~unit variance on the cleaned data.
+    assert abs(z_winsor.std(ddof=0) - 1.0) < 0.1
+
+
+def test_build_observation_frame_gex_winsor_rejects_bad_q() -> None:
+    idx = pd.date_range("2024-01-01", periods=20, freq="B")
+    features = pd.DataFrame(
+        {
+            "spy_close": np.linspace(400, 420, 20),
+            "spy_rv_20d": 0.15,
+            "gex_ex_0dte": 1e12,
+        },
+        index=idx,
+    )
+    with pytest.raises(ValueError, match="gex_winsor_q"):
+        build_observation_frame(features, include_gex=True, gex_winsor_q=0.6)
+    with pytest.raises(ValueError, match="gex_winsor_q"):
+        build_observation_frame(features, include_gex=True, gex_winsor_q=-0.1)
+
+
 def test_build_observation_frame_include_gex_requires_source_column() -> None:
     idx = pd.date_range("2024-01-01", periods=10, freq="B")
     features = pd.DataFrame(
