@@ -21,7 +21,9 @@ import pandas as pd
 import pytest
 
 from optionsr.regime.hmm import (
+    GEX_OBS_COL,
     OBS_COLS,
+    OBS_COLS_WITH_GEX,
     SEMANTIC_LABELS,
     FittedHMM,
     HMMSpec,
@@ -315,3 +317,84 @@ def test_fit_rejects_frame_missing_obs_columns() -> None:
     frame = pd.DataFrame({"foo": [1.0, 2.0], "bar": [3.0, 4.0]})
     with pytest.raises(ValueError, match="missing HMM observation"):
         rh.fit(frame)
+
+
+# ------------------------------------------------------- GEX-augmented (3-dim) path
+
+
+def test_build_observation_frame_include_gex_adds_z_column() -> None:
+    """include_gex=True appends a z-scored ``gex_ex_0dte_z`` column."""
+    idx = pd.date_range("2024-01-01", periods=50, freq="B")
+    rng = np.random.default_rng(0)
+    features = pd.DataFrame(
+        {
+            "spy_close": 400.0 + np.cumsum(rng.normal(0, 0.5, size=len(idx))),
+            "spy_rv_20d": 0.15 + rng.normal(0, 0.01, size=len(idx)).clip(-0.05, 0.05),
+            "gex_ex_0dte": 1e12 + rng.normal(0, 3e11, size=len(idx)),
+        },
+        index=idx,
+    )
+    obs = build_observation_frame(features, include_gex=True)
+    assert list(obs.columns) == list(OBS_COLS_WITH_GEX)
+    # Z-score statistics are computed over the full input (50 rows), then
+    # the NaN first row from log_ret.diff() is dropped — so the surviving
+    # 49 rows won't be exactly mean=0 / std=1, but must be close and
+    # finite, and must preserve the raw source column's ordering.
+    z = obs[GEX_OBS_COL]
+    assert len(z) == len(features) - 1  # first row dropped via log_ret diff
+    assert np.isfinite(z).all()
+    assert abs(z.mean()) < 0.05
+    assert abs(z.std(ddof=0) - 1.0) < 0.05
+    # Dropped row should be the first input row.
+    assert obs.index[0] == features.index[1]
+
+
+def test_build_observation_frame_include_gex_requires_source_column() -> None:
+    idx = pd.date_range("2024-01-01", periods=10, freq="B")
+    features = pd.DataFrame(
+        {"spy_close": np.linspace(400, 410, 10), "spy_rv_20d": 0.15},
+        index=idx,
+    )
+    with pytest.raises(ValueError, match="gex_ex_0dte"):
+        build_observation_frame(features, include_gex=True)
+
+
+def test_fit_with_3dim_obs_cols_preserves_dimensionality() -> None:
+    """Passing HMMSpec(obs_cols=OBS_COLS_WITH_GEX) produces a 3-dim fit.
+
+    The FittedHMM's means must be (n_states, 3), obs_cols must be the
+    3-tuple, and semantic_mapping still works (it looks up rv_20d_log).
+    """
+    # Reuse synthetic 2-dim data and bolt on a third well-separated channel
+    # correlated with the stress state.
+    rng = np.random.default_rng(0)
+    df2 = _synthetic_regime_series(n=900, seed=0).copy()
+    # Third channel: negative-mean when log_ret is negative (crude stress signal)
+    df2[GEX_OBS_COL] = -1.5 * (df2["log_ret"].values < 0).astype(float) + rng.normal(
+        0, 0.2, size=len(df2)
+    )
+
+    spec = HMMSpec(obs_cols=OBS_COLS_WITH_GEX, max_iter=50)
+    rh = RegimeHMM(spec=spec)
+    fitted = rh.fit(df2)
+
+    assert fitted.n_obs == 3
+    assert fitted.obs_cols == OBS_COLS_WITH_GEX
+    assert fitted.means.shape == (3, 3)
+    assert fitted.variances.shape == (3, 3)
+    # Semantic mapping still lands all three labels.
+    mapping = fitted.semantic_mapping()
+    assert set(mapping.values()) == set(SEMANTIC_LABELS)
+
+
+def test_coerce_uses_spec_obs_cols() -> None:
+    """_coerce dimensionality is driven by spec.obs_cols, not module OBS_COLS."""
+    spec3 = HMMSpec(obs_cols=OBS_COLS_WITH_GEX)
+    rh3 = RegimeHMM(spec=spec3)
+    # 2-dim ndarray rejected for a 3-dim spec.
+    with pytest.raises(ValueError, match="observation array must be"):
+        rh3.fit(np.zeros((100, 2), dtype=np.float32))
+    # Default 2-dim spec still rejects 3-col data.
+    rh2 = RegimeHMM()
+    with pytest.raises(ValueError, match="observation array must be"):
+        rh2.fit(np.zeros((100, 3), dtype=np.float32))

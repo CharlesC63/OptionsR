@@ -79,12 +79,20 @@ DEFAULT_SEED = 42
 
 @dataclass(frozen=True)
 class HMMSpec:
-    """Training hyperparameters."""
+    """Training hyperparameters.
+
+    ``obs_cols`` names (and orders) the observation columns the fitter
+    consumes. Default is the 2-dim spec vector ``(log_ret, rv_20d_log)``.
+    Pass :data:`OBS_COLS_WITH_GEX` (defined below) for the 3-dim GEX-augmented
+    fit. Changing ``obs_cols`` is the ONLY way to change observation
+    dimensionality; the fitter reads this to shape the emission distributions.
+    """
 
     n_states: int = 3
     max_iter: int = 100
     tol: float = 1e-4
     seed: int = DEFAULT_SEED
+    obs_cols: tuple[str, ...] = OBS_COLS
 
 
 @dataclass
@@ -204,6 +212,7 @@ class RegimeHMM:
             variances=variances,
             start_log_probs=start_log_probs,
             log_transition=log_transition,
+            obs_cols=tuple(self.spec.obs_cols),
             seed=self.spec.seed,
             fit_summary={
                 "n_obs": float(arr.shape[0]),
@@ -262,16 +271,22 @@ class RegimeHMM:
     # ---------- helpers ----------
 
     def _coerce(self, x: pd.DataFrame | np.ndarray) -> np.ndarray:
-        """Accept a frame with OBS_COLS or a 2D ndarray; return float32 array."""
+        """Accept a frame with ``spec.obs_cols`` or a 2D ndarray; return float32.
+
+        Observation dimensionality is driven by ``self.spec.obs_cols`` (default
+        :data:`OBS_COLS`). Passing a DataFrame selects those columns in order;
+        passing an ndarray requires the matching column count.
+        """
+        cols = tuple(self.spec.obs_cols)
         if isinstance(x, pd.DataFrame):
-            missing = [c for c in OBS_COLS if c not in x.columns]
+            missing = [c for c in cols if c not in x.columns]
             if missing:
                 raise ValueError(f"frame missing HMM observation columns: {missing}")
-            arr = x[list(OBS_COLS)].to_numpy(dtype=np.float32)
+            arr = x[list(cols)].to_numpy(dtype=np.float32)
         else:
             arr = np.asarray(x, dtype=np.float32)
-        if arr.ndim != 2 or arr.shape[1] != len(OBS_COLS):
-            raise ValueError(f"HMM observation array must be (T, {len(OBS_COLS)}); got {arr.shape}")
+        if arr.ndim != 2 or arr.shape[1] != len(cols):
+            raise ValueError(f"HMM observation array must be (T, {len(cols)}); got {arr.shape}")
         if not np.isfinite(arr).all():
             n_bad = int((~np.isfinite(arr)).sum())
             raise ValueError(f"HMM observations contain {n_bad} non-finite values")
@@ -315,14 +330,37 @@ def align_states_to(new: FittedHMM, reference: FittedHMM) -> tuple[FittedHMM, np
 # --- observation frame builder ---
 
 
-def build_observation_frame(features: pd.DataFrame) -> pd.DataFrame:
+# Column name for the z-scored GEX observation channel (3-dim HMM).
+GEX_OBS_COL: str = "gex_ex_0dte_z"
+# Default 3-dim obs_cols for GEX-augmented fits.
+OBS_COLS_WITH_GEX: tuple[str, str, str] = ("log_ret", "rv_20d_log", GEX_OBS_COL)
+
+
+def build_observation_frame(
+    features: pd.DataFrame,
+    *,
+    include_gex: bool = False,
+    gex_source_col: str = "gex_ex_0dte",
+    gex_z_window: int | None = None,
+) -> pd.DataFrame:
     """Derive HMM observation columns from a feature frame.
 
     Required input columns: ``spy_close``, ``spy_rv_20d``. The observation
-    vector is ``[log_ret, rv_20d_log]`` per §4.1.
+    vector is ``[log_ret, rv_20d_log]`` per §4.1, optionally extended with a
+    z-scored GEX channel when ``include_gex=True``.
 
     ``log_ret = ln(spy_close_T / spy_close_{T-1})`` — the first row becomes
     NaN and is dropped. ``rv_20d_log = ln(max(spy_rv_20d, 1e-8))``.
+
+    When ``include_gex=True``, ``features`` must also carry ``gex_source_col``
+    (default ``gex_ex_0dte``). The GEX channel is z-scored (mean 0, std 1)
+    across the window to put it on a scale comparable to ``log_ret`` and
+    ``rv_20d_log``. If ``gex_z_window`` is None (default), z-scoring uses the
+    full window; set to an integer ``k`` for rolling ``k``-session z-score
+    (useful for out-of-sample inference).
+
+    Rows where any observation column is NaN are dropped. For ``include_gex``
+    this means pre-GEX history (pre-2018 for SPX Standard) is dropped.
     """
     for col in ("spy_close", "spy_rv_20d"):
         if col not in features.columns:
@@ -330,5 +368,19 @@ def build_observation_frame(features: pd.DataFrame) -> pd.DataFrame:
     out = pd.DataFrame(index=features.index)
     out["log_ret"] = np.log(features["spy_close"]).diff()
     out["rv_20d_log"] = np.log(features["spy_rv_20d"].clip(lower=1e-8))
+    if include_gex:
+        if gex_source_col not in features.columns:
+            raise ValueError(
+                f"build_observation_frame(include_gex=True) requires '{gex_source_col}' column"
+            )
+        gex = pd.to_numeric(features[gex_source_col], errors="coerce")
+        if gex_z_window is None:
+            mu = gex.mean()
+            sigma = gex.std(ddof=0)
+        else:
+            mu = gex.rolling(gex_z_window, min_periods=gex_z_window).mean()
+            sigma = gex.rolling(gex_z_window, min_periods=gex_z_window).std(ddof=0)
+        sigma_safe = sigma.replace(0.0, np.nan) if isinstance(sigma, pd.Series) else sigma
+        out[GEX_OBS_COL] = (gex - mu) / sigma_safe
     out = out.dropna()
     return out
