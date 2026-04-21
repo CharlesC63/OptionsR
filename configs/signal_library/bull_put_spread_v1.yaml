@@ -1,0 +1,31 @@
+# Bull Put Spread v1 (spec §7.4 Tier 1 signal).
+#
+# Structural v0 preconditions derived from spec intent; not calibrated. See
+# D-008 for the scope decision. Empirical re-derivation requires Gate 4
+# signal-conditional Sharpe, which requires an options PnL backtester that
+# does not yet exist.
+#
+# Gating rationale (spec intent, not measured):
+#   - trend UP/SIDEWAYS: bull put spread is a bullish-to-neutral directional
+#     bet. DOWN trend means the put strikes are more likely to be breached.
+#   - vol_level LOW/MID/HIGH: it's a premium-collection strategy; elevated
+#     IV improves credit received. Excluded STRESS because the §9.2 sizing
+#     scalar already throttles to 0.4x and the defined-risk "credit" can
+#     still suffer tail blow-outs on gap moves.
+#   - state_semantic LOW_VOL/MID_VOL: HIGH_VOL_STRESS is where credit spreads
+#     get run over on overnight moves; explicit belt-and-braces vs the
+#     vol_level gate alone.
+#   - No term_structure or trajectory constraint: structure plays less of a
+#     direct role in single-leg-directional-spread P&L than for VRP shorts.
+
+signal_id: bull_put_spread_v1
+description: >
+  Bullish defined-risk credit spread selling a higher-strike put and
+  buying a lower-strike put. Gates on up/sideways trend and low-to-high
+  vol_level (excluding stress).
+calibration_status: structural_v0_uncalibrated
+
+regime_preconditions:
+  trend: [UP, SIDEWAYS]
+  vol_level: [LOW, MID, HIGH]
+  state_semantic: [LOW_VOL, MID_VOL]

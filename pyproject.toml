@@ -49,6 +49,7 @@ dev = [
     "matplotlib>=3.8",          # validation plots (scripts/validate_gex_vs_uw.py)
     "ruff>=0.5",
     "mypy>=1.10",
+    "types-PyYAML>=6.0",        # stubs for yaml (signal library loader, §9.1)
     "pre-commit>=3.7",
     "ipython>=8.25",
     "ipykernel>=6.29",

@@ -1,0 +1,28 @@
+# VRP Short Premium v1 (spec §9.1 example signal).
+#
+# Structural v0 preconditions derived directly from spec §9.1 lines 427-433,
+# which writes this signal out verbatim. Not calibrated — empirical
+# re-derivation from signal-conditional Sharpe is a Gate 4 deliverable
+# (spec §7.4, §7.4b) and requires an options PnL backtester that does not
+# yet exist. See D-008.
+#
+# Gating rationale (spec intent, not measured):
+#   - vol_level LOW/MID: short premium in HIGH or STRESS is the classic
+#     vol-selling blow-up setup. Cut at MID.
+#   - term_structure CONTANGO/FLAT: short vol needs roll-down carry;
+#     BACKWARDATION (VX1>VX2) is spot vol dislocation — don't short into it.
+#   - trajectory STABLE/COMPRESSING: spec §9.1 line 433 comment
+#     "expanding vol bad for short premium". Compressing = best; stable = ok.
+#   - No trend constraint: vol selling is direction-agnostic.
+#   - No state_semantic constraint: redundant with vol_level for this signal.
+
+signal_id: vrp_short_premium_v1
+description: >
+  Short VIX-term-structure premium via SPX vol selling. Gates on low/mid vol,
+  contango/flat term structure, and non-expanding vol trajectory.
+calibration_status: structural_v0_uncalibrated
+
+regime_preconditions:
+  vol_level: [LOW, MID]
+  term_structure: [CONTANGO, FLAT]
+  trajectory: [STABLE, COMPRESSING]

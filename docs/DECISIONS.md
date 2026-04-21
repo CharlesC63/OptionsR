@@ -6,6 +6,58 @@ Decision records here are the ones worth preserving across sessions. Session-lev
 
 ---
 
+## D-008 — §9.1 Signal library wiring v0: structural predicates only; defer PnL, Gate 4 harness, empirical calibration
+
+**Date:** 2026-04-21
+**Status:** Accepted
+**Owner:** user decision, agent execution
+
+**Context.** §6 Risk-Agent scalar v0 shipped and green (commit `0f061f0`). First `risk_labels` parquet produced (574 rows, mean 0.828). Spec §9.1 specifies the Signal Research Agent consumption contract as a pure dict-match:
+
+```python
+regime = redis.get("regime:current")
+if regime["tuple"]["vol_level"] == "STRESS":
+    return []
+candidates = signal_library.evaluate(regime=regime, data=bar_data)
+```
+
+with signal library entries declared as YAML files carrying `regime_preconditions` as lists of acceptable enum values per axis (spec lines 427-433). Spec §7.4 names three Tier 1 v0 signals for stratification testing: VRP short premium, bull put spread, bull call spread.
+
+Three options:
+1. Ship §9.1 structural wiring only — `SignalSpec` + dict-match evaluator + 3 v0 YAMLs + CLI + tests + E2E run. No PnL. Preconditions are **structural defaults**, not calibrated.
+2. Include a stub PnL interface (typed boundary, no options sim yet) so the §7.4 Gate 4 harness can wire against it later.
+3. Ship §9.1 + the Gate 4 stratification harness (§7.4) against real PnL. Requires option-chain entry/exit simulator — a large sprint of its own.
+
+**Decision.** Option 1 — structural wiring only. Smallest correct surface; produces an augmented label parquet with per-signal eligibility booleans; unblocks nothing from Gate 4 (that still needs PnL) but does make the consumer surface concrete so the PnL sprint knows what shape it's plumbing into.
+
+**Rationale.**
+- Spec §9.1 is a pure dict-match against the tuple. Zero math; zero calibration; zero external dependency. Testable end-to-end today against the existing 574-row label parquet.
+- A PnL stub (Option 2) would define a typed boundary before we know what a signal's entry/exit schema actually needs (DTE? strike selection rule? multi-leg structure?). Designing the interface without concrete consumers is exactly the pattern D-007 rejected for the §9.2 calibration stub.
+- Gate 4 (§7.4) and 4b (§7.4b) both need real signal-conditional Sharpe, which requires an options backtester. That's its own sprint; bundling it here would balloon scope and force premature API commitments.
+- Structural preconditions derived from spec intent are explicitly v0 defaults with a "not calibrated" note — same pattern §6 used for the §9.2 multipliers. Re-derivation is a Gate 4 deliverable.
+
+**Alternatives rejected.**
+- PnL stub interface: rejected because we'd commit to a typed boundary with zero downstream consumers. Better to design when the first backtest lands.
+- Full Gate 4 harness: rejected because it requires an options backtester that doesn't exist; one sprint-worth of scope not two.
+
+**Consequences.**
+- `src/optionsr/signals/` ships with `spec.py` (`SignalSpec` dataclass, `load_signal_library`, `evaluate_signal`, `apply_signals`) and `signal_cli.py` (mirrors `scalar_cli.py`).
+- `configs/signal_library/{vrp_short_premium_v1, bull_put_spread_v1, bull_call_spread_v1}.yaml` carry v0 structural preconditions. Each includes a `calibration_status: "structural_v0_uncalibrated"` field.
+- CLI writes `{out}/signal_eligibility_{start}_{end}.parquet` with one boolean column per signal plus a `regime_eligible_signals` list column.
+- Schema drift fails loudly: unknown axis keys, unknown enum values, or `label_type != "filtered"` all raise (mirrors §6 discipline).
+- `PROGRESS.md` gets three follow-up items: (a) options PnL backtester (enables Gate 4), (b) Gate 4 + 4b stratification harness, (c) empirical re-derivation of `regime_preconditions` from signal-conditional Sharpe.
+- No change to `optionsr.regime` or `optionsr.risk`.
+
+**Scope check.**
+- What this ships: the consumer-facing signal API surface that §9.1 specifies verbatim. Every v0 Tier 1 signal becomes a one-line `pd.Series` against the label parquet.
+- What this defers: options PnL backtester, Gate 4 / 4b stratification harness, empirical precondition calibration, signal-PnL-conditional re-derivation of the §9.2 Risk scalar multipliers.
+
+**References.**
+- Spec §9.1, §7.4, §7.4b — `docs/RegimeAgent_Spec_v1.1.md`.
+- Prior: D-007 (§6 Risk-Agent scalar, same scoping pattern).
+
+---
+
 ## D-007 — §6 Risk-Agent scalar v0: ship spec §9.2 core only; defer overlays + empirical calibration
 
 **Date:** 2026-04-20

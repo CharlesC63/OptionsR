@@ -1,0 +1,30 @@
+# Bull Call Spread v1 (spec §7.4 Tier 1 signal).
+#
+# Structural v0 preconditions derived from spec intent; not calibrated. See
+# D-008 for the scope decision. Empirical re-derivation requires Gate 4
+# signal-conditional Sharpe, which requires an options PnL backtester that
+# does not yet exist.
+#
+# Gating rationale (spec intent, not measured):
+#   - trend UP: debit spreads require genuine directional payoff to overcome
+#     time decay + debit cost. SIDEWAYS trend is insufficient; DOWN is wrong
+#     side.
+#   - trajectory STABLE/COMPRESSING: long-vega debit spreads are hurt when
+#     IV expands after entry (reverse of short premium). Compressing or
+#     stable vol gives a clean time/delta payoff profile.
+#   - state_semantic LOW_VOL/MID_VOL: HIGH_VOL_STRESS makes debit entry
+#     costs prohibitive.
+#   - No vol_level constraint beyond state_semantic: stacking both would be
+#     redundant given their correlation.
+
+signal_id: bull_call_spread_v1
+description: >
+  Bullish defined-risk debit spread buying a lower-strike call and selling
+  a higher-strike call. Gates on confirmed up trend, non-expanding vol,
+  and benign HMM semantic state.
+calibration_status: structural_v0_uncalibrated
+
+regime_preconditions:
+  trend: [UP]
+  trajectory: [STABLE, COMPRESSING]
+  state_semantic: [LOW_VOL, MID_VOL]
