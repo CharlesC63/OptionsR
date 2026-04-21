@@ -1,6 +1,6 @@
 # PROGRESS — OptionsR
 
-Updated: 2026-04-20 19:50 ET
+Updated: 2026-04-20 20:55 ET
 
 ## Current sprint
 
@@ -45,10 +45,15 @@ Updated: 2026-04-20 19:50 ET
 - [x] **DEFER-001 probe #1 — tighter-band re-run (commit a6f0996)**: ±5% strike / DTE≤45 vs baseline ±15% / DTE≤90 — *worsened* level ρ (+0.808 → +0.737), barely moved diff ρ (+0.235 → +0.263), sign agreement still passes (0.884). Strike band and DTE are **not** the driver. Monthly ρ ranges +0.14 (Jul 2025) to +0.97 (Apr 2026), same compute throughout. Details in `docs/gex_validation_v0.5_tight.md`. Validator now supports `--strike-band-pct`, `--max-dte-days`, `--tag` flags.
 - [x] **DEFER-001 probe #2 — leg-by-leg decomposition (commit a87dab7)**: added `gex_call`/`gex_put` fields to `DealerGEXResult`; validator emits `ours_gex_call`/`ours_gex_put`/`uw_call_canonical`/`uw_put_canonical` columns and leg-wise diff ρ. **Each leg individually is near-pass**: call diff ρ = +0.677, put diff ρ = +0.699 (both vs +0.70 gate). **Root cause found**: strong within-vendor call/put anti-correlation in diff-space (ours −0.858, UW −0.901) means the combined `call+put` total cancels the (agreed) anti component and surfaces the (disagreed) common-mode component. Sym/anti decomposition: (C+P)/2 diff ρ = +0.235 = combined diff ρ by identity; (C−P)/2 diff ρ = +0.717. This is a **vendor-methodology signature, not a compute bug** — our leg-sum invariant is pinned by a new unit test (`test_legs_sum_to_total_invariant`). Added `test_legs_sum_to_total_invariant` (14 GEX unit tests now). SpotGamma public page (`spotgamma.com/free-tools/spx-gamma-exposure/`) has no downloadable data / API / CSV — rules out SG as a cheap third-vendor probe. Details in `docs/gex_validation_v0.5_legs.md`.
 - [x] **DEFER-001 CLOSED 2026-04-20** on rescoped criterion (user-approved): sign agreement ≥ 0.85 on combined total AND each leg's diff ρ ≥ 0.60 on ≥1 year of overlap. Current numbers pass all three: 0.908 / +0.677 / +0.699. ISSUES.md DEFER-001 entry updated to CLOSED. HMM × GEX retrain unblocked.
+- [x] **GEX per-session parquet cache landed 2026-04-20** (commit 51ff33a): `build_gex_series(..., cache_dir=...)` now reads and writes per-session parquet at `data/optionsr/gex/daily/{underlying}/{strike_band}_{dte}/{YYYY-MM-DD}.parquet`. `FeatureFrameSpec.gex_cache_dir` defaults to that root. Makes backfills idempotent and cheap to resume. 3 cache tests.
+- [x] **HMM 3-dim obs vector landed 2026-04-20** (commit 516d9a0): `HMMSpec.obs_cols` now parametrizes dimensionality; `build_observation_frame(include_gex=True)` adds a z-scored `gex_ex_0dte_z` column. Default 2-dim path unchanged; 4 new tests.
+- [x] **ThetaTimestamp coercion fix 2026-04-20** (commit 7e1e9ef): `sessions_between()` returns `pd.Timestamp` but the cache keys on `date`; added `_as_date()` coercion to avoid 0-hit misses. 1 new regression test.
+- [x] **Short-window GEX backfill 2026-04-20**: 575/575 sessions 2024-01-02 → 2026-04-17 cached in 29.7 min (3.1 s/session, vs sub-spec's 30 s/session estimate — ~10x faster). Full 2018→present extrapolates to ~1.8 h.
+- [x] **HMM × GEX retrain (short window) 2026-04-20**: 3-dim fit converges cleanly on 574 obs sessions with stay probs [0.964, 0.955, 0.964]; persistence gate (§7.6) passes median 19 / p90 48; one-bar lookahead gate (§7.2) passes with 1.0 agreement. GEX channel shows monotonic separation across regimes: LOW_VOL μ=−0.566, MID_VOL μ=+0.207, HIGH_VOL_STRESS μ=+0.934 (z-scored). Semantic label agreement 2-dim vs 3-dim: 95.8%. GEX adds signal without reshuffling regimes. Details in `docs/hmm_gex_retrain_v0.5.md`. Required a winsorization guard (`gex_winsor_q=0.005` default) to tame a single Theta data glitch on 2024-07-03 (SPX 5550 CALL reported γ=6.5, ~1000× normal); added 2 unit tests for the winsorization path.
 
 ## In progress
 
-- [ ] **HMM × GEX retrain**: enable `include_gex=True` on `FeaturePipeline`, rebuild 2018→present feature frame with `gex_ex_0dte`, refit 3-state HMM with GEX in observation vector, re-run persistence + one-bar lookahead gates, compare regime distribution to pre-GEX baseline.
+- [ ] **Full-history GEX backfill (2018→present)** — optional next step after short-window validation. ~2085 sessions, ~1.8 h given measured 3.1 s/session. Would give spec-canonical training window for production HMM.
 
 ## Next up (in order)
 
