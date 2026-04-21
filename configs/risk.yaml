@@ -1,0 +1,38 @@
+# Risk-Agent sizing scalar (spec §9.2).
+#
+# v0 DEFAULTS. Per spec §0 line 12, these are a "v0 calibration deliverable",
+# not a hardcoded default. They must be re-derived from training-window
+# signal-conditional Sharpe per HMM state *before first deploy*. That work
+# requires a per-session signal-PnL frame, which doesn't exist yet — no
+# signals are implemented. See D-007 for the scope decision.
+#
+# The source of truth for the multipliers is
+# `src/optionsr/risk/scalar.py::DEFAULT_SEMANTIC_SCALAR`; this config
+# duplicates the values so ops dashboards and audit logs can reference a
+# stable file path. Unit test `test_config_file_matches_code_constants` pins
+# that the code and this file stay in sync.
+#
+# Deferred per D-007:
+#   - §9.5 ZNTH overlay predicates (death_cross, vix_elevated) and their
+#     0.25x / 1.50x multipliers. Spec has two mismatches worth resolving
+#     separately: (a) EMA vs SMA wording on Death Cross, (b) VIX-level
+#     threshold (25) vs our VIXY-ETF proxy column.
+#   - Empirically re-derived semantic_scalar values. Requires signal PnL.
+
+version: v0
+source_spec: docs/RegimeAgent_Spec_v1.1.md
+spec_section: "§9.2"
+
+# Formula: risk_scalar = semantic_scalar[state_semantic] * confidence_scalar
+#          confidence_scalar = 0.5 + 0.5 * confidence
+# For v0 defaults below, risk_scalar range is [0.40 * 0.5, 1.00 * 1.0] = [0.20, 1.00].
+semantic_scalar:
+  LOW_VOL: 1.00           # spec §9.2 default
+  MID_VOL: 0.85           # spec §9.2 default
+  HIGH_VOL_STRESS: 0.40   # spec §9.2 default
+
+confidence_scalar:
+  # Linear ramp: scalar = lower + (upper - lower) * confidence
+  # At confidence=0 -> 0.5; at confidence=1 -> 1.0.
+  lower_bound: 0.5
+  upper_bound: 1.0

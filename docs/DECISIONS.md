@@ -6,6 +6,53 @@ Decision records here are the ones worth preserving across sessions. Session-lev
 
 ---
 
+## D-007 — §6 Risk-Agent scalar v0: ship spec §9.2 core only; defer overlays + empirical calibration
+
+**Date:** 2026-04-20
+**Status:** Accepted
+**Owner:** user decision, agent execution
+
+**Context.** §5 regime labeling pipeline shipped and green (commits `69308bc`, `fe8580d`). First real label parquet produced (574 rows, mean confidence 0.971). §9.2 of the spec specifies the Risk Agent consumption contract:
+
+```python
+scalar = semantic_scalar[state_semantic] * confidence_scalar
+confidence_scalar = 0.5 + 0.5 * confidence   # 0.5..1.0
+```
+
+with v0 defaults `{LOW_VOL: 1.0, MID_VOL: 0.85, HIGH_VOL_STRESS: 0.4}`. §0 line 12 explicitly reclassifies those multipliers as a "v0 calibration deliverable, not a hardcoded default" — values to be re-derived empirically from training-window signal Sharpe per HMM state *before first deploy*. §9.5 adds two ZNTH overlay predicates (`death_cross`, `vix_elevated`) as further multipliers (0.25× / 1.50×).
+
+Three options:
+1. Ship §9.2 core only — pure function + CLI against the existing label parquet. Semantic multipliers locked to spec defaults with a clear note that re-derivation is required pre-deploy.
+2. Add §9.5 ZNTH overlays too. Requires new `spy_sma_50` baseline column, plus resolving a spec-internal mismatch: §9.5 code snippet says `f["spx_ema50"] < f["spx_ema200"]` but the ZNTH Death Cross convention is SMA50 < SMA200. Also the `vix_close >= 25.0` threshold is a VIX-level number; our feature is `vix_proxy_close` (VIXY ETF price) which doesn't carry the same units.
+3. Add an empirical-calibration stub + config YAML so multipliers can be swapped once signals exist. Pre-builds infra for the eventual re-derivation.
+
+**Decision.** Option 1 — §9.2 core only. Smallest correct surface; unblocks downstream consumers (the label parquet gets an augmented `risk_scalar` column); keeps the ZNTH and calibration concerns cleanly scoped for follow-up sprints when their prerequisites are in place.
+
+**Rationale.**
+- The ZNTH predicates have real spec ambiguities worth resolving on their own (`ema` vs `sma` wording; VIX-level threshold on a VIXY proxy). Punting them means we don't bake a bad interpretation into production code on day one.
+- Empirical calibration requires signal-level PnL per session, which doesn't exist yet (no signals are implemented). A stub would be premature — it'd lock in an interface before we know what the calibration inputs look like.
+- Spec §9.2 is the only piece that's fully specified, testable, and consumed by a real artifact (the label parquet) today. Ship what's specified; defer what isn't.
+
+**Alternatives rejected.**
+- ZNTH overlays bundled in: rejected because the spec mismatches are non-trivial (EMA/SMA wording discrepancy, proxy-vs-level mismatch on VIX) and resolving them belongs in a standalone decision, not a coding sprint.
+- Empirical calibration stub: rejected because we'd be designing the calibration interface with zero concrete inputs. Better to design it when we have the first PnL frame in hand.
+
+**Consequences.**
+- `src/optionsr/risk/scalar.py` ships as a pure `compute_scalar(state_semantic, confidence)` function + a frame-level `apply_scalar(labels_frame)` that appends `semantic_scalar`, `confidence_scalar`, `risk_scalar` columns.
+- `configs/risk.yaml` mirrors the semantic-multiplier dict for audit only, following the §5 `configs/regime.yaml` pattern (code is source of truth; YAML is documentation referenced by ops/compliance). When re-derivation lands, either the constants are updated in-place or a YAML loader is introduced at that time — not before, to keep v0 diff minimal.
+- CLI at `python -m optionsr.risk.scalar_cli apply` takes a label parquet and writes `{out}/risk_labels_{start}_{end}.parquet` with the scalar columns appended.
+- `PROGRESS.md` adds two follow-up items: (a) ZNTH overlay decision + landing, (b) empirical calibration of semantic multipliers once first signal PnL exists.
+- No change to the labeling pipeline or HMM; §6 is strictly downstream of §5.
+
+**Scope check.**
+- What this ships: the deterministic part of the sizing primitive that is 100% inferrable from the existing label frame. Testable end-to-end today.
+- What this defers: §9.5 predicates, engine-family gating on death_cross/vix_elevated, and re-derived semantic multipliers from signal-conditional Sharpe.
+
+**References.**
+- Spec §9.2, §9.5, and §0 line 12 — `docs/RegimeAgent_Spec_v1.1.md`.
+
+---
+
 ## D-006 — Start regime labeling (§5) on short-window HMM, defer full 2018+ backfill
 
 **Date:** 2026-04-20
