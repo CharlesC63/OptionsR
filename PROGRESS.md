@@ -1,6 +1,6 @@
 # PROGRESS — OptionsR
 
-Updated: 2026-04-20 20:55 ET
+Updated: 2026-04-20 21:15 ET
 
 ## Current sprint
 
@@ -53,7 +53,8 @@ Updated: 2026-04-20 20:55 ET
 
 ## In progress
 
-- [ ] **Full-history GEX backfill (2018→present)** — optional next step after short-window validation. ~2085 sessions, ~1.8 h given measured 3.1 s/session. Would give spec-canonical training window for production HMM.
+- [ ] **Regime labeling pipeline (§5)**: deterministic four-axis tuple (`vol_level`, `term_structure`, `trajectory`, `trend`) derived from features, joined with HMM filtered posterior, written as session-indexed parquet with `label_type: "filtered"` stamping. Decision D-006 (see `docs/DECISIONS.md`) sets scope: ship on the short-window HMM; full-history backfill deferred as a later re-run. Sub-tasks tracked in todo list.
+- [ ] **Full-history GEX backfill (2018→present)** — deferred per D-006. ~2085 sessions, ~1.8 h given measured 3.1 s/session. Unblocks Gate 3 (rolling CPCV) and spec-canonical Gate 4b. Cache is idempotent so re-running the retrain on top is cheap.
 
 ## Next up (in order)
 
