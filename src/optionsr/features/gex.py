@@ -400,7 +400,8 @@ def build_gex_series(
     cache_root: Path | None = Path(cache_dir) if cache_dir is not None else None
     n_hit = 0
     n_miss = 0
-    for s in sessions:
+    for raw_session in sessions:
+        s = _as_date(raw_session)  # tolerate pd.Timestamp inputs
         if cache_root is not None:
             cached = _read_cached_session(cache_root, cfg, s)
             if cached is not None:

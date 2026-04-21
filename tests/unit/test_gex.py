@@ -472,6 +472,30 @@ def test_cache_key_splits_on_config(monkeypatch, tmp_path):
     assert subdirs == ["0.0500_45", "0.1500_90"]
 
 
+def test_build_gex_series_accepts_pandas_timestamps(monkeypatch, tmp_path):
+    """sessions_between() returns pd.Timestamp; build_gex_series must accept them."""
+    from optionsr.features import gex as gex_mod
+
+    fake = _FakeTheta()
+
+    def _shim(client, session, cfg):  # type: ignore[no-untyped-def]
+        fake.calls += 1
+        return _fake_result(session)
+
+    monkeypatch.setattr(gex_mod, "compute_session_gex", _shim)
+
+    # Simulate what sessions_between() produces: list of pd.Timestamp.
+    sessions = [pd.Timestamp("2025-04-01"), pd.Timestamp("2025-04-02")]
+    df = build_gex_series(fake, sessions, cache_dir=tmp_path)
+    assert len(df) == 2
+    # Cache keys should be ISO dates, not pandas timestamps.
+    cached_files = sorted((tmp_path / "SPX" / "0.1500_90").glob("*.parquet"))
+    assert [p.name for p in cached_files] == [
+        "2025-04-01.parquet",
+        "2025-04-02.parquet",
+    ]
+
+
 def test_cache_disabled_by_default(monkeypatch, tmp_path):
     """Passing cache_dir=None preserves the old Theta-every-time behavior."""
     from optionsr.features import gex as gex_mod
