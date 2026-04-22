@@ -65,9 +65,7 @@ def main() -> int:
     ap.add_argument("--start", type=date.fromisoformat, default=date(2018, 1, 2))
     ap.add_argument("--end", type=date.fromisoformat, default=date(2026, 4, 17))
     ap.add_argument("--log", type=Path, default=None, help="Optional log file path.")
-    ap.add_argument(
-        "--chunk", type=int, default=50, help="Progress heartbeat every N sessions."
-    )
+    ap.add_argument("--chunk", type=int, default=50, help="Progress heartbeat every N sessions.")
     args = ap.parse_args()
 
     _setup_logging(args.log)
