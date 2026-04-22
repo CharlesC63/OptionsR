@@ -1,10 +1,12 @@
 # PROGRESS — OptionsR
 
-Updated: 2026-04-21 20:30 ET
+Updated: 2026-04-22 09:40 ET
 
 ## Current sprint
 
-**v0 Sprint 1 — Regime Agent feature pipeline + baseline classifier**
+**v0.5 critical path — D-008 Options PnL backtester → Gate 4/4b stratification → empirical precondition calibration → §6 scalar re-derivation → §9.5 ZNTH overlays.**
+
+Regime Agent, in-house GEX, tuple-axes features, §5 labeling, §6 scalar v0, §9.1 signal library (structural), and D-009 HMM+Regime hardening (+audit fixes) have all shipped. See `PLAN.md` for the updated v0.5 scope definition.
 
 ## Done
 
@@ -69,18 +71,19 @@ Updated: 2026-04-21 20:30 ET
 
 ## Next up (in order)
 
-1. ~~**DEFER-001 sub-spec**~~ — DONE. `docs/GEX_SubSpec_v0.5.md` covers all 7 questions.
-2. ~~**Polygon flat-files smoke test**~~ — DONE. Schema has no OI/Greeks/IV; decision is to use Theta Data Standard for those.
-3. ~~**Tuple-axes features**~~ — DONE (commit a08c62b).
-4. ~~**Theta Terminal live check**~~ — DONE; Terminal v3 running on 25503 with STANDARD tier.
-5. ~~**HMM sprint**~~ — DONE (commit d7aeb0a).
-6. ~~**GEX compute + tests + pipeline flag**~~ — DONE (commit 6bcc0b6).
-7. ~~**GEX validation full-overlap run**~~ — DONE, partial pass; see `docs/gex_validation_v0.5.md`.
-8. ~~**Tighter-band re-run**~~ — DONE, didn't help; see `docs/gex_validation_v0.5_tight.md`.
-9. ~~**Leg-by-leg correlation**~~ — DONE, root cause found (vendor-methodology on common-mode); see `docs/gex_validation_v0.5_legs.md`.
-10. ~~**SpotGamma public cross-check**~~ — DONE, no historical data available on public page; would require paid SG subscription.
-11. ~~**DEFER-001 closeout decision**~~ — DONE 2026-04-20. Closed on rescoped criterion (sign ≥ 0.85 + each leg diff ρ ≥ 0.60). Numbers pass: 0.908 / +0.677 / +0.699.
-12. **HMM × GEX retrain** (IN PROGRESS): enable `include_gex=True` on FeaturePipeline, rebuild 2018→present feature frame, refit HMM with `gex_ex_0dte` in observation vector; re-run persistence + one-bar gates; compare regime distribution vs pre-GEX baseline.
+The pre-2026-04-22 list (items 1–12 covering DEFER-001 closeout, GEX validation probes, HMM × GEX retrain) is fully done and has been pruned. Current ordering reflects the v0.5 critical path:
+
+1. **D-008 — Options PnL backtester.** Entry/exit rules for the three Tier 1 signals (`vrp_short_premium_v1`, `bull_put_spread_v1`, `bull_call_spread_v1`): strike-selection logic, DTE window, roll/defined-risk exits, slippage + commission model, vectorized session-level PnL frame per signal. Gate 2-compliant (one-bar delay) and Gate 1-compliant (filtered posterior only for PnL). Writes `data/optionsr/signal_pnl/*.parquet`. Critical path unblocker for everything below.
+2. **Gate 4 / 4b stratification harness.** Signal-conditional Sharpe per tuple axis and per HMM state, DSR-adjusted per Harvey/Liu/Zhu 2016, compared vs ZNTH baseline. Blocked on (1).
+3. **Empirical precondition calibration.** Flips each signal YAML's `calibration_status: structural_v0_uncalibrated` → `gate4_calibrated` with DSR metadata. Blocked on (2).
+4. **§6 scalar re-derivation (DEFER-002).** Replace spec-default `{LOW_VOL=1.0, MID_VOL=0.85, HIGH_VOL_STRESS=0.4}` with signal-conditional Sharpe per state. Required pre-deploy per spec §0 line 12. Blocked on (1)+(2).
+5. **§9.5 ZNTH overlay predicates** (carried from D-007). Blocked on two open spec decisions, both independent of D-008 and resolvable in parallel: (a) EMA50 vs EMA200 (spec) vs ZNTH's SMA50<SMA200 convention; (b) VIX≥25 threshold source — VIXY ETF proxy column vs true VIX index. Resolving these uncorks ZNTH overlay implementation without waiting on the PnL backtester.
+
+### Parked hardening follow-ups (non-blocking)
+
+- Winsor lookahead (second-order): `build_observation_frame` winsor quantiles still full-window. Queue behind D-008.
+- D-006 `term_structure` tilt: VIXY/VIXM proxy pulls BACKWARDATION to 63%. Same root cause as the §9.5 VIX threshold decision (ETF proxy vs true index) — resolve together.
+- `vol_level` LOW bucket tight (~33%) because 252d percentile base is self-constructed on 2024-2026 vol only. Re-check post-D-008 once the base window lengthens.
 
 ## Deferred to later sprints
 
@@ -297,6 +300,24 @@ additions: `uv sync --extra dev --extra hmm` with `UV_EXTRA_INDEX_URL`
 for CPU torch, Python pinned to 3.12.8, `PYTHONWARNINGS=ignore::SyntaxWarning`
 on pytest steps to suppress apricot 0.6.1 docstring SyntaxWarning on
 compile-time (pytest promotes warnings-to-errors by default).
+
+### 2026-04-22 (status review + PLAN/PROGRESS refresh)
+
+Scope: status-vs-plan audit after D-009 audit fixes landed (commit 68d9cfa, CI green).
+
+Findings:
+- `PLAN.md` v0-Sprint-1 scope was stale — still claimed v0 = baseline classifier + §5 feature pipeline only, with HMM / tuple axes / Execution Context "out of scope for v0". Actual repo ships HMM + in-house GEX + tuple axes + §5 labeling + §6 scalar + §9.1 signal library + D-009 hardening.
+- `PROGRESS.md` "Next up" list had items 1–11 all ticked and item 12 (HMM × GEX retrain) marked IN PROGRESS even though the Done list shows it completed 2026-04-20.
+- ISSUES.md is current — DEFER-001 closed, ISSUE-002 resolved, DEFER-002/003/004/005 deferred by design.
+
+Actions taken:
+- Rewrote PLAN.md: new "Current scope — v0.5 (in flight)" section enumerates the seven shipped pillars; new "Critical path to deployable v0.5" section spells out the five-step chain (D-008 PnL backtester → Gate 4/4b → empirical precondition calibration → §6 scalar re-derivation → §9.5 ZNTH overlays); added principle 7 ("Gate-failure blocks persistence") reflecting the D-009 invariant now enforced in `regime.refit`.
+- Pruned PROGRESS.md "Next up" down to the five critical-path items in order, with D-008 Options PnL backtester as #1. Added "Parked hardening follow-ups" sub-section for winsor full-window, D-006 term-structure proxy, and `vol_level` tightness so they aren't quietly forgotten.
+- No code changes.
+
+Numbers pinned: 391 tests green (373 unit + 18 lookahead), ruff + mypy strict clean on main@68d9cfa. D-009 audit post-fix: Gate D min stay-prob 0.9594, Gate 3 pass fraction 43/45 (95.6%), Gates F/G/H all passing.
+
+Carried open: ISSUE-001 (Polygon key exposure in PDF, user-deferred, mitigation in place).
 
 ### Track D GEX sprint — 2026-04-20 (late afternoon) — DONE
 
