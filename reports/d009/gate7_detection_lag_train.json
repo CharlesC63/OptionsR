@@ -1,0 +1,72 @@
+{
+  "details": {
+    "lags": [
+      1,
+      0,
+      0,
+      2,
+      1,
+      3,
+      2,
+      1,
+      2
+    ],
+    "transitions": [
+      {
+        "from": "LOW_VOL",
+        "idx": 21,
+        "to": "HIGH_VOL_STRESS"
+      },
+      {
+        "from": "LOW_VOL",
+        "idx": 194,
+        "to": "HIGH_VOL_STRESS"
+      },
+      {
+        "from": "LOW_VOL",
+        "idx": 398,
+        "to": "HIGH_VOL_STRESS"
+      },
+      {
+        "from": "MID_VOL",
+        "idx": 459,
+        "to": "LOW_VOL"
+      },
+      {
+        "from": "LOW_VOL",
+        "idx": 936,
+        "to": "MID_VOL"
+      },
+      {
+        "from": "MID_VOL",
+        "idx": 1379,
+        "to": "LOW_VOL"
+      },
+      {
+        "from": "LOW_VOL",
+        "idx": 1412,
+        "to": "MID_VOL"
+      },
+      {
+        "from": "LOW_VOL",
+        "idx": 1528,
+        "to": "MID_VOL"
+      },
+      {
+        "from": "MID_VOL",
+        "idx": 1604,
+        "to": "LOW_VOL"
+      }
+    ]
+  },
+  "metrics": {
+    "max_lag": 3,
+    "median_lag": 1.0,
+    "median_max": 3,
+    "n_lags_measured": 9,
+    "n_transitions": 9,
+    "p90_lag": 2.2,
+    "p90_max": 10
+  },
+  "passed": true
+}

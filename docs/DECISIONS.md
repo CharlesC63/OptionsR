@@ -6,6 +6,69 @@ Decision records here are the ones worth preserving across sessions. Session-lev
 
 ---
 
+## D-009 — §4/§5 HMM + regime hardening: close all missing gates in one sprint; backfill runs in parallel
+
+**Date:** 2026-04-21
+**Status:** Accepted
+**Owner:** user decision, agent execution
+
+**Context.** §9.1 Signal library wiring v0 shipped and green (commit `ded1694`). Before building the Options PnL backtester (D-008) on top of regime labels, user asked to make sure §4 HMM and §5 Regime are as solid as the spec requires. Spec-vs-implementation audit surfaced these gaps:
+
+| Gap | Spec | Status | Blocked by |
+|---|---|---|---|
+| A — Feature proxies (VIXY/VIXM) vs canonical (`vix_close`, `vix_m1m2_ratio`, `vix9d_over_vix`, `vvix_over_vix`) | §5.1 | Known (D-006) | Polygon Indices tier / alt vendor |
+| B — Training window 574 days vs spec's rolling 5-year (~1260) | §4.2 | Known (D-006) | Full 2018+ GEX backfill (Theta down) |
+| **C — Monthly refit cadence + persistence + version bump** | §4.2, §10 | **Missing** | None |
+| **D — Stay-prob ≥ 0.95 floor as CI assertion** | §4.2 | **Not enforced** | None |
+| E — Gate 3 Rolling CPCV | §7.3 | Missing | Full backfill (need 10 × 252-day groups) |
+| **F — Gate 5 parameter stability (k + threshold sensitivity)** | §7.5 | **Missing** | None |
+| **G — Gate 7 detection lag (filtered vs smoothed ground truth)** | §7.7 | **Missing** | None |
+| H — Gate 8 holdout (2025 full year, touched once ever) | §7.8 | Missing | Full backfill (2025 is in short-window training set) |
+| I — Version-bump-on-refit + PAGER on gate fail | §7.9, §10 | Missing | (C) refit loop |
+
+**Theta Terminal is actually reachable (prior session summary claim that it was DOWN was wrong — probed 2026-04-21 18:31 ET; HTTP 200 on /v3/option/history/greeks/eod for both recent and 2018-01-02 sessions).** That removes the only external blocker on the full backfill.
+
+Three paths:
+1. Close C/D/F/G only; defer E/H to a later sprint.
+2. Wait for the full backfill to finish, then close everything.
+3. Kick off the backfill in parallel; build C/D/F/G code against short-window now; run full-window validation + land E/H when backfill completes.
+
+**Decision.** Path 3. The backfill is launched in the background (target: ~2084 sessions 2018-01-02 → 2026-04-17; observed ~1.3 s/session; ETA ≈ 40–60 min). Code for C, D, F, G is identical whether inputs are 574 or 2084 rows, so we build and unit-test against short-window data while the backfill runs. When the backfill completes we (a) rerun HMM fit on the full window, (b) re-run all gates on full data, (c) land E (Gate 3 CPCV) and H (Gate 8 Holdout) which only become meaningful with ≈5 years + an untouched 2025 holdout. (I) rides along with (C).
+
+**Rationale.**
+- Code and data work are independent — no reason to serialize them. While Theta streams 1500 uncached sessions into parquet cache, we can land the harness code and unit-test it against the 574-row set.
+- E/H were previously blocked not by technical complexity but by the absence of long-window data. That unblocks the moment the backfill finishes.
+- (C) unblocks ops realism — the spec's model-version + Hungarian-alignment story isn't testable without a refit loop. The monthly-anchored schedule generator is pure-code against any dataset.
+- (D) closes a silent-failure footgun: current stay probs 0.964 / 0.955 / 0.964 pass, but a future refit dropping below 0.95 would ship unless CI asserts.
+- (F) is the spec's explicit overfitting check — k ∈ {2,3,4} + vol_level threshold ±5pp + trajectory tercile boundary sensitivity. Cheap to run on either window.
+- (G) detection-lag can be computed on filtered + smoothed posteriors; short-window power is limited but test plumbing must exist either way, and full window gives real numbers.
+- (E) Gate 3 CPCV needs 10 × ~252-day groups — only sensible on full window.
+- (H) Gate 8 Holdout reserves 2025 full year untouched; only meaningful once 2018–2024 provides enough training data that we don't need to train on 2025.
+- Gate 4/4b stratification is D-008, waiting on the PnL backtester. Not in this sprint.
+
+**Alternatives rejected.**
+- Path 1 (C/D/F/G only, skip E/H): rejected once Theta was confirmed up — same amount of code work for a materially weaker v0.
+- Path 2 (wait sequential): rejected — wastes ~1 h of parallel compute and blocks code progress.
+
+**Consequences.**
+- New module `src/optionsr/regime/refit.py`: `refit_schedule` (month-anchored date generator), `refit_and_persist` (fit → align_to_prior → pickle → manifest update), `load_manifest`.
+- New module `src/optionsr/regime/gates.py`: `assert_stay_prob_floor`, `gate5_parameter_stability`, `gate7_detection_lag`, `gate3_rolling_cpcv`, `gate8_holdout_report`. Each emits a structured report dict + raises on failure.
+- New CLI entry points `python -m optionsr.regime.refit_cli` and `python -m optionsr.regime.gates_cli`.
+- New on-disk layout: `data/optionsr/models/hmm/{version}/fitted.pkl` + `data/optionsr/models/hmm/manifest.json`.
+- New backfill script: `scripts/backfill_gex_full.py` (shipped, idempotent per-session cache).
+- CI adds: stay-prob gate assertion against the short-window fit, Gate 5 smoke, Gate 7 smoke. Gate 3 CPCV is a longer-running harness — CI smoke against a small synthetic fixture, full-window run is offline.
+- No change to the §4/§5 feature pipeline, axes derivation, or labeling contract. All existing 303 tests continue to pass.
+
+**Scope check.**
+- What this ships: full 2018–2026 GEX parquet cache (backfill script + runtime run), monthly refit loop with persistence + version bumps, stay-prob CI gate, Gate 5 parameter stability harness, Gate 7 detection-lag test, Gate 3 rolling CPCV, Gate 8 holdout report (2025 untouched), CLIs, tests, docs, manifest on disk.
+- What this defers: feature-proxy remediation (D-006 — canonical VIX/VX/VIX9D/VVIX access), Gate 4/4b signal stratification (D-008 PnL backtester).
+
+**References.**
+- Spec §4.2 (training protocol), §7.1–§7.9 (gates), §10 (versioning).
+- Prior: D-006 (short-window HMM, full backfill deferred), D-008 (signal library v0, scope-pattern).
+
+---
+
 ## D-008 — §9.1 Signal library wiring v0: structural predicates only; defer PnL, Gate 4 harness, empirical calibration
 
 **Date:** 2026-04-21

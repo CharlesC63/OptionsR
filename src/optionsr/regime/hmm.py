@@ -122,10 +122,20 @@ class FittedHMM:
         return int(self.means.shape[1])
 
     def semantic_mapping(self) -> dict[int, str]:
-        """Map hidden-state integer to semantic label by rv_20d_log rank."""
+        """Map hidden-state integer to semantic label by rv_20d_log rank.
+
+        For the canonical k=3 case, returns the SEMANTIC_LABELS triple
+        (LOW_VOL/MID_VOL/HIGH_VOL_STRESS). For other state counts (e.g.
+        Gate 5 parameter stability tests k in {2,4}) we return synthetic
+        rank-ordered labels ``VOL_RANK_{i}`` since the 3-label vocabulary
+        no longer applies. The ordering invariant (ascending rv_20d_log)
+        is preserved in all cases.
+        """
         rv_idx = self.obs_cols.index("rv_20d_log")
         order = np.argsort(self.means[:, rv_idx])  # low -> high vol
-        return {int(state): SEMANTIC_LABELS[rank] for rank, state in enumerate(order)}
+        if self.n_states == len(SEMANTIC_LABELS):
+            return {int(state): SEMANTIC_LABELS[rank] for rank, state in enumerate(order)}
+        return {int(state): f"VOL_RANK_{rank}" for rank, state in enumerate(order)}
 
     def to_dense(self) -> DenseHMM:
         """Reconstruct a live pomegranate DenseHMM from the stored parameters."""

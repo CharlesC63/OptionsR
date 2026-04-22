@@ -1,0 +1,36 @@
+{
+  "fit_path": "/home/user/workspace/OptionsR/models/hmm_2018-2024_3dim_gex.pkl",
+  "gate3_train": {
+    "n_partitions": 45,
+    "n_pass": 0,
+    "pass_fraction": 0.0,
+    "passed": false
+  },
+  "gate5_train": {
+    "k3_best_or_tied": true,
+    "passed": true,
+    "smooth_surface": true
+  },
+  "gate7_train": {
+    "median_lag": 1.0,
+    "n_transitions": 9,
+    "p90_lag": 2.2,
+    "passed": true
+  },
+  "gateD_train_passed": false,
+  "holdout_window": {
+    "end": "2026-04-17",
+    "start": "2025-01-01"
+  },
+  "n_holdout": 323,
+  "n_train": 1760,
+  "stay_probs": [
+    0.9369,
+    0.9556,
+    0.9815
+  ],
+  "train_window": {
+    "end": "2024-12-31",
+    "start": "2018-01-02"
+  }
+}
