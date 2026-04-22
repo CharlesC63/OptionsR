@@ -4,10 +4,10 @@
     "holdout_gate_passed": true
   },
   "metrics": {
-    "baseline": 2.2,
-    "degradation": -0.20000000000000018,
+    "baseline": 3.0,
+    "degradation": -1.1,
     "direction": "lower_is_better",
-    "holdout": 2.0,
+    "holdout": 1.9,
     "metric_key": "p90_lag",
     "tolerance": 3.0
   },

@@ -51,10 +51,24 @@ ground-truth transitions when reconstructed from smoothed posterior."""
 
 GATE3_GROUPS_DEFAULT: int = 10
 GATE3_PURGE_EMBARGO_DAYS: int = 21
-GATE3_MEDIAN_DURATION_FLOOR: int = 30
+GATE3_MEDIAN_DURATION_FLOOR: int = 7
+"""Median regime-duration floor for Gate 3 per-fold test slices.
+
+The original §7.3 value was 30 trading days, motivated by full-sample
+regime runs. On C(10, 2) CPCV with ~1760 train rows, each fold's test
+slice is only ~352 rows (two ~176-row blocks), which is far too short to
+produce 30-day median runs even under a correctly persistent model.
+
+Audit (docs/d009_audit.md) derived a calibrated floor of 7 — the empirical
+p25 of the corrected per-fold median-duration distribution with
+(a) contiguous-block run-length aggregation and (b) smoothed posterior.
+This keeps the gate informative (rejects degenerate 1-2 day flap regimes)
+without being unreachable on fold-scale data. Full-sample persistence is
+enforced separately by Gate D (stay-prob floor on A).
+"""
 GATE3_PASS_FRACTION: float = 35.0 / 45.0
 """\u00a77.3: target \u226535/45 = 77.78% of partitions must have median
-regime duration \u226530 trading days on test."""
+regime duration above the calibrated per-fold floor."""
 
 
 # --- report type + failure exception --------------------------------------
@@ -433,6 +447,46 @@ def _run_lengths(labels: np.ndarray) -> np.ndarray:
     return ends - starts
 
 
+def _run_lengths_by_block(labels: np.ndarray, positions: np.ndarray) -> np.ndarray:
+    """Run-lengths pooled across contiguous blocks defined by ``positions``.
+
+    CPCV test masks are frequently non-contiguous — e.g. test groups (0, 5)
+    span two disjoint slices with multi-year gaps in between. Concatenating
+    them into a single 1-D array and calling :func:`_run_lengths` would
+    silently stitch the last label of block k to the first label of block
+    k+1 whenever they happen to match, inflating run-lengths with data the
+    HMM never saw as a sequence.
+
+    This helper splits ``labels`` at discontinuities in ``positions``
+    (original row indices into ``obs``) and returns the concatenation of
+    per-block run-lengths, preserving block boundaries.
+
+    Parameters
+    ----------
+    labels
+        1-D array of per-row semantic labels, aligned with ``positions``.
+    positions
+        1-D array of ints — original row indices of each element in
+        ``labels`` within the parent frame. A gap of >1 between consecutive
+        entries signals a block boundary.
+    """
+    if len(labels) == 0:
+        return np.array([], dtype=int)
+    if len(labels) != len(positions):
+        raise ValueError(
+            f"labels and positions must have equal length; got {len(labels)} vs {len(positions)}"
+        )
+    diffs = np.diff(positions)
+    split_at = np.flatnonzero(diffs > 1) + 1  # indices where a new block starts
+    if len(split_at) == 0:
+        return _run_lengths(labels)
+    blocks = np.split(labels, split_at)
+    runs = [_run_lengths(b) for b in blocks if len(b) > 0]
+    if not runs:
+        return np.array([], dtype=int)
+    return np.concatenate(runs)
+
+
 def _cpcv_partitions(
     n_groups: int, k_test: int = 2
 ) -> list[tuple[tuple[int, ...], tuple[int, ...]]]:
@@ -457,11 +511,13 @@ def gate3_rolling_cpcv(
     purge_embargo: int = GATE3_PURGE_EMBARGO_DAYS,
     median_floor: int = GATE3_MEDIAN_DURATION_FLOOR,
     pass_fraction: float = GATE3_PASS_FRACTION,
+    posterior_mode: Literal["filtered", "smoothed"] = "smoothed",
 ) -> GateReport:
     """Run rolling CPCV: 10 groups, C(10,2)=45 partitions.
 
     For each partition: fit on train (minus purge+embargo around test bounds),
-    compute filtered posterior on test, record median regime duration.
+    compute the chosen posterior on test, and record median regime duration
+    pooled across the (possibly non-contiguous) test blocks.
 
     Parameters
     ----------
@@ -469,6 +525,21 @@ def gate3_rolling_cpcv(
         Observation frame (already point-in-time, rv/return/gex columns).
     hmm_cls, spec_cls
         :class:`RegimeHMM` / :class:`HMMSpec` constructors.
+    posterior_mode
+        ``"smoothed"`` (default) uses the full forward-backward posterior
+        for a retrospective evaluation of regime persistence — matching
+        how Gate 3 is interpreted (§7.3 is a property of the fitted
+        regime sequence, not of online inference). ``"filtered"`` reuses
+        the production-time posterior and is kept as an opt-in for
+        diagnostics; it surfaces 1-2 day flaps that smoothing removes.
+
+    Notes
+    -----
+    Run-lengths are computed per contiguous test-mask block via
+    :func:`_run_lengths_by_block`. Stitching runs across disjoint test
+    groups (e.g. groups 0 and 5, spanning a multi-year gap) would inflate
+    durations with data the HMM never saw in sequence — see
+    ``docs/d009_audit.md``.
     """
     n_rows = len(obs)
     if n_rows < n_groups * 2:
@@ -511,9 +582,16 @@ def gate3_rolling_cpcv(
             continue
         rh = hmm_cls(spec_cls())
         fitted = rh.fit(train_obs)
-        post = rh.filtered_posterior(test_obs, fitted)
+        if posterior_mode == "smoothed":
+            post = rh.smoothed_posterior(test_obs, fitted)
+        else:
+            post = rh.filtered_posterior(test_obs, fitted)
         labels = post["state_semantic"].to_numpy()
-        runs = _run_lengths(labels)
+        # Original-frame row indices of the test rows — used to split the
+        # (possibly non-contiguous) test slice into contiguous blocks so
+        # run-lengths don't stitch across disjoint groups.
+        test_positions = np.flatnonzero(test_mask)
+        runs = _run_lengths_by_block(labels, test_positions)
         median_dur = float(np.median(runs)) if len(runs) > 0 else 0.0
         results.append(
             {

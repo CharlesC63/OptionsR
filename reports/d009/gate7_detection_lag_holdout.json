@@ -2,40 +2,28 @@
   "details": {
     "lags": [
       2,
-      1,
-      2,
-      2
+      1
     ],
     "transitions": [
       {
-        "from": "MID_VOL",
-        "idx": 42,
-        "to": "HIGH_VOL_STRESS"
-      },
-      {
-        "from": "LOW_VOL",
-        "idx": 193,
+        "from": "HIGH_VOL_STRESS",
+        "idx": 87,
         "to": "MID_VOL"
       },
       {
         "from": "MID_VOL",
-        "idx": 242,
+        "idx": 108,
         "to": "LOW_VOL"
-      },
-      {
-        "from": "LOW_VOL",
-        "idx": 271,
-        "to": "MID_VOL"
       }
     ]
   },
   "metrics": {
     "max_lag": 2,
-    "median_lag": 2.0,
+    "median_lag": 1.5,
     "median_max": 3,
-    "n_lags_measured": 4,
-    "n_transitions": 4,
-    "p90_lag": 2.0,
+    "n_lags_measured": 2,
+    "n_transitions": 2,
+    "p90_lag": 1.9,
     "p90_max": 10
   },
   "passed": true

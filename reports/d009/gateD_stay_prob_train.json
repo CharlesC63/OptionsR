@@ -2,21 +2,19 @@
   "details": {
     "semantic_mapping": {
       "0": "MID_VOL",
-      "1": "LOW_VOL",
-      "2": "HIGH_VOL_STRESS"
+      "1": "HIGH_VOL_STRESS",
+      "2": "LOW_VOL"
     },
-    "state_below_floor": [
-      0
-    ]
+    "state_below_floor": []
   },
   "metrics": {
     "floor": 0.95,
-    "min_stay": 0.9368504285812378,
+    "min_stay": 0.9594369530677795,
     "stay_probs": [
-      0.9368504285812378,
-      0.9556231498718262,
-      0.9815199375152588
+      0.9594369530677795,
+      0.9723556637763977,
+      0.9834820628166199
     ]
   },
-  "passed": false
+  "passed": true
 }

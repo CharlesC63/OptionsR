@@ -22,6 +22,7 @@ import pytest
 
 from optionsr.regime.hmm import (
     GEX_OBS_COL,
+    GEX_Z_WINDOW_DEFAULT,
     OBS_COLS,
     OBS_COLS_WITH_GEX,
     SEMANTIC_LABELS,
@@ -323,7 +324,12 @@ def test_fit_rejects_frame_missing_obs_columns() -> None:
 
 
 def test_build_observation_frame_include_gex_adds_z_column() -> None:
-    """include_gex=True appends a z-scored ``gex_ex_0dte_z`` column."""
+    """include_gex=True appends a z-scored ``gex_ex_0dte_z`` column.
+
+    Uses ``gex_z_window=None`` (full-window z) explicitly so the fixture
+    can stay at 50 rows. The production default is the 252-session rolling
+    window — covered by the dedicated rolling-window tests below.
+    """
     idx = pd.date_range("2024-01-01", periods=50, freq="B")
     rng = np.random.default_rng(0)
     features = pd.DataFrame(
@@ -334,7 +340,7 @@ def test_build_observation_frame_include_gex_adds_z_column() -> None:
         },
         index=idx,
     )
-    obs = build_observation_frame(features, include_gex=True)
+    obs = build_observation_frame(features, include_gex=True, gex_z_window=None)
     assert list(obs.columns) == list(OBS_COLS_WITH_GEX)
     # Z-score statistics are computed over the full input (50 rows), then
     # the NaN first row from log_ret.diff() is dropped — so the surviving
@@ -370,10 +376,13 @@ def test_build_observation_frame_gex_winsor_tames_extreme_outlier() -> None:
         },
         index=idx,
     )
-    # Default winsorization on.
-    obs_winsor = build_observation_frame(features, include_gex=True)
+    # Default winsorization on. Force full-window z so the 300-row fixture
+    # isn't smaller than the production rolling window.
+    obs_winsor = build_observation_frame(features, include_gex=True, gex_z_window=None)
     # Winsorization off.
-    obs_raw = build_observation_frame(features, include_gex=True, gex_winsor_q=None)
+    obs_raw = build_observation_frame(
+        features, include_gex=True, gex_z_window=None, gex_winsor_q=None
+    )
 
     z_winsor = obs_winsor[GEX_OBS_COL]
     z_raw = obs_raw[GEX_OBS_COL]
@@ -410,6 +419,90 @@ def test_build_observation_frame_include_gex_requires_source_column() -> None:
     )
     with pytest.raises(ValueError, match="gex_ex_0dte"):
         build_observation_frame(features, include_gex=True)
+
+
+# ------ GEX z-window = 252 default (point-in-time) ----------------------
+
+
+def test_gex_z_window_default_is_252() -> None:
+    """The default GEX z-window must be 252 (one trading year).
+
+    Pinning this in a test because:
+      - it's the difference between a look-ahead bug and correctness
+        (see docs/d009_audit.md)
+      - future refactors can't silently revert to full-window z without
+        tripping this.
+    """
+    assert GEX_Z_WINDOW_DEFAULT == 252
+
+
+def test_gex_z_rolling_window_is_point_in_time() -> None:
+    """With the default rolling window, the z-score for row T depends only
+    on rows <= T — extending the frame with future data must not change
+    historical rows' z-scores.
+
+    This is the observation-level analogue of Gate 1 (one-bar-lookahead):
+    the GEX channel was previously z-scored against full-window mean/std,
+    which silently leaked future data into every historical observation.
+
+    Winsorization is disabled here (``gex_winsor_q=0.0``) to isolate the
+    rolling-window property. Winsor quantiles are *also* computed over the
+    full input and thus have a second-order leak — tracked separately as
+    a future hardening item; see docs/d009_audit.md.
+    """
+    idx = pd.date_range("2022-01-03", periods=400, freq="B")
+    rng = np.random.default_rng(123)
+    gex = 1e12 + np.cumsum(rng.normal(0, 1e10, len(idx)))
+    features = pd.DataFrame(
+        {
+            "spy_close": 400.0 + np.cumsum(rng.normal(0, 0.5, len(idx))),
+            "spy_rv_20d": 0.15 + rng.normal(0, 0.01, len(idx)).clip(-0.05, 0.05),
+            "gex_ex_0dte": gex,
+        },
+        index=idx,
+    )
+    # Full frame with default rolling window, winsor disabled.
+    obs_full = build_observation_frame(features, include_gex=True, gex_winsor_q=0.0)
+    # Prefix the frame: drop the last 50 rows. The rolling z on the
+    # remaining rows should match obs_full exactly on the overlap.
+    obs_prefix = build_observation_frame(features.iloc[:-50], include_gex=True, gex_winsor_q=0.0)
+    overlap = obs_full.index.intersection(obs_prefix.index)
+    assert len(overlap) > 0, "fixture too short to produce overlap"
+    diff = (obs_full.loc[overlap, GEX_OBS_COL] - obs_prefix.loc[overlap, GEX_OBS_COL]).abs()
+    # Allow tiny numerical noise; the mean/std of the rolling window are
+    # identical on overlap rows by construction.
+    assert diff.max() < 1e-10, (
+        f"GEX z-score on historical row peeked at future rows; max delta={diff.max()}"
+    )
+
+
+def test_gex_z_full_window_is_not_point_in_time() -> None:
+    """Opt-in full-window z (``gex_z_window=None``) DOES peek at future rows.
+
+    This test documents that the opt-in is a look-ahead mode, not a
+    correctness regression. Also proves the default's point-in-time
+    behaviour is distinct from the legacy full-window path.
+    """
+    idx = pd.date_range("2022-01-03", periods=300, freq="B")
+    rng = np.random.default_rng(7)
+    gex = 1e12 + np.cumsum(rng.normal(0, 1e10, len(idx)))
+    features = pd.DataFrame(
+        {
+            "spy_close": 400.0 + np.cumsum(rng.normal(0, 0.5, len(idx))),
+            "spy_rv_20d": 0.15 + rng.normal(0, 0.01, len(idx)).clip(-0.05, 0.05),
+            "gex_ex_0dte": gex,
+        },
+        index=idx,
+    )
+    obs_full = build_observation_frame(features, include_gex=True, gex_z_window=None)
+    obs_prefix = build_observation_frame(features.iloc[:-50], include_gex=True, gex_z_window=None)
+    overlap = obs_full.index.intersection(obs_prefix.index)
+    diff = (obs_full.loc[overlap, GEX_OBS_COL] - obs_prefix.loc[overlap, GEX_OBS_COL]).abs()
+    # Legacy full-window path *does* leak future data: mean/std shift when
+    # more rows are added. Assert the delta is material so this stays a
+    # known look-ahead mode rather than a silent equivalence to the
+    # point-in-time default.
+    assert diff.max() > 0.1, "full-window GEX z unexpectedly matches rolling; fixture degenerate"
 
 
 def test_fit_with_3dim_obs_cols_preserves_dimensionality() -> None:

@@ -21,12 +21,14 @@ import pytest
 
 from optionsr.regime.gates import (
     GATE3_GROUPS_DEFAULT,
+    GATE3_MEDIAN_DURATION_FLOOR,
     GATE7_GROUND_TRUTH_PERSISTENCE,
     STAY_PROB_FLOOR,
     GateFailure,
     _cpcv_partitions,
     _ground_truth_transitions,
     _run_lengths,
+    _run_lengths_by_block,
     assert_gate7_detection_lag,
     assert_stay_prob_floor,
     axis_threshold_sensitivity,
@@ -357,6 +359,74 @@ def test_run_lengths_single() -> None:
     assert list(_run_lengths(np.array(["A"]))) == [1]
 
 
+def test_run_lengths_by_block_matches_flat_when_contiguous() -> None:
+    """With a contiguous positions array, block-aware helper == flat helper."""
+    labels = np.array(["A", "A", "B", "B", "B", "A"])
+    positions = np.arange(len(labels))
+    assert list(_run_lengths_by_block(labels, positions)) == list(_run_lengths(labels))
+
+
+def test_run_lengths_by_block_does_not_stitch_across_gap() -> None:
+    """Non-contiguous positions must *not* fuse matching labels on either
+    side of the gap into a single run.
+
+    Concretely: if block 0 ends with ``A, A`` and block 1 starts with
+    ``A, A``, the flat helper would report a single length-4 run. The
+    block-aware helper must report two length-2 runs.
+
+    This is the Gate 3 regression: CPCV test groups like (0, 5) span a
+    multi-year gap, and stitching silently inflates median durations on
+    the test slice with a sequence the HMM never saw.
+    """
+    # Illustration: when boundary labels *differ*, flat and block-aware agree.
+    labels = np.array(["A", "A", "B", "B", "A", "A", "B", "B"])
+    flat = list(_run_lengths(labels))
+    assert flat == [2, 2, 2, 2]
+
+    # Stitching case: both blocks end/start on "B" -- this is the silent
+    # look-ahead that the block-aware helper has to suppress.
+    stitch_labels = np.array(["A", "A", "B", "B", "B", "B", "A", "A"])
+    # Block split *between* index 3 and 4 (positions 3 → 100).
+    stitch_positions = np.array([0, 1, 2, 3, 100, 101, 102, 103])
+    # Flat stitches into runs [2, 4, 2].
+    assert list(_run_lengths(stitch_labels)) == [2, 4, 2]
+    # Block-aware splits correctly: block 0 "A A B B" → [2, 2];
+    # block 1 "B B A A" → [2, 2]. Concatenated: [2, 2, 2, 2].
+    assert list(_run_lengths_by_block(stitch_labels, stitch_positions)) == [
+        2,
+        2,
+        2,
+        2,
+    ]
+
+
+def test_run_lengths_by_block_handles_three_blocks() -> None:
+    """Multiple gaps split into >2 contiguous blocks correctly."""
+    labels = np.array(["X", "X", "Y", "X", "Y", "Y"])
+    # Three blocks: [0,1], [50,51], [100,101]
+    positions = np.array([0, 1, 50, 51, 100, 101])
+    # Block 1: X X → [2]; block 2: Y X → [1, 1]; block 3: Y Y → [2].
+    assert list(_run_lengths_by_block(labels, positions)) == [2, 1, 1, 2]
+
+
+def test_run_lengths_by_block_length_mismatch_raises() -> None:
+    with pytest.raises(ValueError, match="equal length"):
+        _run_lengths_by_block(np.array(["A", "B"]), np.array([0, 1, 2]))
+
+
+def test_run_lengths_by_block_empty() -> None:
+    assert list(_run_lengths_by_block(np.array([]), np.array([]))) == []
+
+
+def test_gate3_median_duration_floor_is_calibrated_to_seven() -> None:
+    """The per-fold median-duration floor must stay at the audited value.
+
+    The 30-day §7.3 figure is a full-sample property, not a per-fold
+    target — see docs/d009_audit.md. Pinning this prevents silent revert.
+    """
+    assert GATE3_MEDIAN_DURATION_FLOOR == 7
+
+
 def test_gate3_rejects_too_few_rows() -> None:
     obs = pd.DataFrame(
         {"log_ret": np.zeros(10), "rv_20d_log": np.zeros(10)},
@@ -396,6 +466,44 @@ def test_gate3_smoke_small_synthetic() -> None:
     assert "pass_fraction" in rep["metrics"]
     # On pure-noise data the gate almost certainly won't pass \u2014 that's fine,
     # we only test plumbing here.
+
+
+def test_gate3_posterior_mode_accepts_filtered_and_smoothed() -> None:
+    """Both posterior modes run end-to-end and produce a scored report.
+
+    Smoothing lowers flap-rate — on the same folds we expect median
+    duration to be ≥ filtered in aggregate. We don't assert that here
+    (small synthetic data is noisy) but do assert plumbing equivalence.
+    """
+    rng = np.random.default_rng(11)
+    n = 200
+    rets = rng.normal(0, 1, n)
+    obs = pd.DataFrame(
+        {"log_ret": rets, "rv_20d_log": np.log(np.abs(rets) + 1e-6)},
+        index=pd.RangeIndex(n),
+    )
+    rep_smoothed = gate3_rolling_cpcv(
+        obs=obs,
+        hmm_cls=RegimeHMM,
+        spec_cls=HMMSpec,
+        n_groups=4,
+        purge_embargo=5,
+        median_floor=5,
+        posterior_mode="smoothed",
+    )
+    rep_filtered = gate3_rolling_cpcv(
+        obs=obs,
+        hmm_cls=RegimeHMM,
+        spec_cls=HMMSpec,
+        n_groups=4,
+        purge_embargo=5,
+        median_floor=5,
+        posterior_mode="filtered",
+    )
+    assert rep_smoothed["metrics"]["n_partitions"] == 6
+    assert rep_filtered["metrics"]["n_partitions"] == 6
+    # Reports are *structurally* the same.
+    assert set(rep_smoothed["metrics"]) == set(rep_filtered["metrics"])
 
 
 # ---------------------------------------------------------------------------

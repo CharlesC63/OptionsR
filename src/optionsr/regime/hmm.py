@@ -346,12 +346,25 @@ GEX_OBS_COL: str = "gex_ex_0dte_z"
 OBS_COLS_WITH_GEX: tuple[str, str, str] = ("log_ret", "rv_20d_log", GEX_OBS_COL)
 
 
+GEX_Z_WINDOW_DEFAULT: int = 252
+"""Rolling-window size for the GEX z-score.
+
+Set to 252 (one trading year) by default. This is *point-in-time*: the z-score
+at row ``t`` only depends on rows ``[t-251, t]``. Setting this to ``None``
+falls back to full-window mean/std, which is a look-ahead violation (the
+fit sees future mean/variance at every row) and should only be used for
+experimental comparisons. See ``docs/d009_audit.md`` for the rationale —
+full-window z-scoring was the root cause of the original Gate D failure on
+the 2018-2024 training pool.
+"""
+
+
 def build_observation_frame(
     features: pd.DataFrame,
     *,
     include_gex: bool = False,
     gex_source_col: str = "gex_ex_0dte",
-    gex_z_window: int | None = None,
+    gex_z_window: int | None = GEX_Z_WINDOW_DEFAULT,
     gex_winsor_q: float | None = 0.005,
 ) -> pd.DataFrame:
     """Derive HMM observation columns from a feature frame.
@@ -369,9 +382,13 @@ def build_observation_frame(
     ``log_ret`` and ``rv_20d_log``.
 
     ``gex_z_window``
-        If None (default), z-scoring uses full-window mean/std. If an
-        integer ``k``, uses rolling ``k``-session statistics (useful for
-        out-of-sample inference that must not peek at the future).
+        Rolling window size in trading sessions for the GEX mean/std used
+        in the z-score. Default is ``GEX_Z_WINDOW_DEFAULT`` (252 ≈ one
+        trading year). Setting this to ``None`` uses the full-window mean
+        and std — this is a look-ahead violation and is only provided for
+        historical comparisons and experiments; live inference, fitting,
+        and all CI gates should use a finite rolling window. ``None`` will
+        *not* silently be allowed in Gate 1 (one-bar-lookahead).
 
     ``gex_winsor_q``
         Symmetric quantile for winsorization **before** z-scoring. Default
@@ -383,8 +400,9 @@ def build_observation_frame(
         mean/std are computed, so a single glitch does not contaminate the
         standardized channel.
 
-    Rows where any observation column is NaN are dropped. For ``include_gex``
-    this means pre-GEX history (pre-2018 for SPX Standard) is dropped.
+    Rows where any observation column is NaN are dropped. For
+    ``include_gex=True`` with a rolling window, the first ``gex_z_window``
+    sessions after the earliest GEX data are dropped (insufficient history).
     """
     for col in ("spy_close", "spy_rv_20d"):
         if col not in features.columns:
